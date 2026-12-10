@@ -155,7 +155,9 @@ class WritingEngine:
         rng: random.Random | None = None,
         plan_batch: int = 5,
         read_workers: int = 2,
+        lease: tuple[uuid.UUID, int] | None = None,
     ) -> None:
+        self.lease = lease
         self.read_workers = read_workers
         self.sf = session_factory
         self.llm = llm
@@ -525,6 +527,6 @@ class WritingEngine:
             raise ChapterHeld(number, committed)
         with self.sf() as session:
             created = store.commit_chapter(
-                session, project_id=self.project_id, number=number, **committed
+                session, project_id=self.project_id, number=number, lease=self.lease, **committed
             )
         return ChapterResult(number, len(words(best.body)), created, flags)

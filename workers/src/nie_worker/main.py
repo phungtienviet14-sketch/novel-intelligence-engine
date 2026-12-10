@@ -22,7 +22,7 @@ from nie_core.db.session import make_engine, make_session_factory
 from nie_core.domain.enums import RunStatus
 from nie_core.llm.types import LlmClient
 from nie_core.logging import configure_logging
-from nie_core.writing.runner import claim_run, execute_run
+from nie_core.writing.runner import claim_lease, execute_run
 
 logger = logging.getLogger("nie_worker")
 
@@ -112,14 +112,15 @@ def run(
     try:
         while not stop_event.is_set():
             try:
-                run_id = claim_run(session_factory, worker_id, settings.run_stale_seconds)
+                claimed = claim_lease(session_factory, worker_id, settings.run_stale_seconds)
             except Exception:  # database restarting, network blip: keep the worker alive
                 logger.exception("claiming a run failed")
                 stop_event.wait(settings.worker_poll_seconds * 5)
                 continue
-            if run_id is None:
+            if claimed is None:
                 stop_event.wait(settings.worker_poll_seconds)
                 continue
+            run_id, epoch = claimed
             logger.info("run claimed", extra={"run_id": str(run_id)})
             try:
                 execute_run(
@@ -128,6 +129,7 @@ def run(
                     settings=settings,
                     client=client_factory() if client_factory else None,
                     stop_event=stop_event,
+                    epoch=epoch,
                 )
                 beat(engine, worker_id, started_at, info, task_done=True)
             except Exception:

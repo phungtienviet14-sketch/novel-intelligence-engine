@@ -31,6 +31,10 @@ class RunCancelled(Exception):
     """The user asked the current run to stop."""
 
 
+class LeaseLost(Exception):
+    """Another worker owns the run now (its lease epoch moved on): stop and write nothing."""
+
+
 class RunInterrupted(Exception):
     """The worker is shutting down: stop at the next safe point and re-queue the run."""
 

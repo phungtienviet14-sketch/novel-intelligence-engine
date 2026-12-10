@@ -23,7 +23,9 @@ from nie_core.db.models import (
     SceneDraft,
     SourceChapter,
     WritingProject,
+    WritingRun,
 )
+from nie_core.llm.types import LeaseLost
 from nie_core.writing.text import words
 
 SOURCE_TAIL_CHARS = 2500
@@ -253,6 +255,7 @@ def commit_chapter(
     threads_opened: Any,
     threads_closed: Any,
     flags: dict[str, Any],
+    lease: tuple[uuid.UUID, int] | None = None,
 ) -> bool:
     """Atomically store the chapter, its canon deltas and clear its drafts.
 
@@ -260,6 +263,14 @@ def commit_chapter(
     Any failure rolls the whole commit back.
     """
     try:
+        if lease is not None:
+            # Lock the run row: a worker whose lease was taken over can no longer commit.
+            current = session.execute(
+                select(WritingRun.lease_epoch).where(WritingRun.id == lease[0]).with_for_update()
+            ).scalar_one_or_none()
+            if current != lease[1]:
+                session.rollback()
+                raise LeaseLost()
         inserted = session.execute(
             pg_insert(Chapter)
             .values(

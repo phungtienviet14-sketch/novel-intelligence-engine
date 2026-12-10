@@ -110,7 +110,7 @@ Cột trái cho biết:
 
 ## 7. Chương có cờ ⚑
 
-Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt, hệ thống giữ bản tốt nhất, gắn cờ ⚑ rồi viết tiếp. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái "chờ quyết định" để bạn nhận chương (gắn cờ ⚑), bắt viết lại, hoặc huỷ. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Trước lần chạy thật đầu tiên phải ghi quyền gửi nội dung ra nhà cung cấp bằng `python -m nie_core.rights_cli grant ...` (xem README); không có quyền thì không có lệnh gọi nào rời máy. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
 
 ![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
 

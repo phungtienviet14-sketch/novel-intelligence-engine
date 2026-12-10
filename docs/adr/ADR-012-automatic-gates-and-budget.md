@@ -18,7 +18,8 @@ phases 2-5) is postponed because writing a new novel does not need it.
    - A judge LLM checks the chapter against the fact ledger. The judge model is configured
      separately from the writer model; the runner records a decision when they are the same.
    - Scene drafts are compared as an anonymous, shuffled A/B pair.
-2. **Bounded revision, then accept and flag.** At most 2 rewrites per chapter. When attempts
+2. **Bounded revision, then hold (amended by P1 safety; originally "accept and flag").** After the revisions the chapter is held out of the canon and the run waits for the owner. The original text follows.
+   **Bounded revision, then accept and flag.** At most 2 rewrites per chapter. When attempts
    run out the best version (fewest blocking issues) is committed with
    `accepted_with_flags` and a decision-log entry. Nothing stops to wait for a human.
 3. **Hard budget.** Every call is priced from a table (overridable) and recorded in

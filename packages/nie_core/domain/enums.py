@@ -49,6 +49,7 @@ class RunStatus(StrEnum):
     FAILED = "failed"
     BUDGET_EXHAUSTED = "budget_exhausted"
     CANCELLED = "cancelled"
+    WAITING_FOR_INPUT = "waiting_for_input"
 
 
 def check_in(column: str, enum: type[StrEnum]) -> str:

@@ -49,8 +49,9 @@ Quy tắc phụ thuộc (kiểm bằng import-linter):
 
 1. Chỉ `gateway.adapters.*` và `decisions.adapters.*` được biết hostname hoặc định dạng wire của vendor.
 2. `decisions` phụ thuộc `gateway` để dùng chung `guarded_call` [PROPOSAL; contract không cấm chiều này]. `gateway` không import `decisions`.
-3. Domain không import adapter, `httpx`, hay SDK vendor.
+3. Domain không import adapter, SDK vendor hay thư viện mạng: `httpx`, `openai`, `anthropic`, `typesafe_sdk`, `requests`, `urllib.request`, `http.client`, `socket` đều nằm trong danh sách cấm ngoài adapter.
 4. `evaluation` và `evolution` gọi cùng gateway, không có đường tắt.
+5. `gateway` không import tầng trên (`releases`, `workflow`). Nó khai port `ReleaseRouteLookup` (`release_id` → `model_routing`, `decision`) và `RunFence` (cancel, lease của run); `application`/`worker` inject hiện thực.
 
 ## 3. Port interfaces
 
@@ -117,8 +118,10 @@ class GenerationRequest:
     idempotency_key: str                    # theo 07; lưu thành model_invocations.call_key
     release_id: str
     timeout_s: float
-    project_id: UUID                        # [PROPOSAL] cần cho policy và ledger
-    step_id: UUID                           # [PROPOSAL]; 04: step_id NULL chỉ dành cho dòng legacy
+    project_id: UUID                        # NOT NULL; experiment/eval dùng project synthetic của dataset version
+    step_id: UUID                           # 04: step_id NULL chỉ dành cho dòng legacy
+    step_attempt: int                       # workflow_steps.attempt; phạm vi của trần retry (mục 9)
+    max_cost_usd: Decimal                   # trần một lệnh gọi, từ budget.max_cost_usd của task (07)
     prompt_template_id: str = ""
 
 @dataclass(frozen=True)
@@ -141,7 +144,7 @@ class GenerationResult:
     provider_request_id: str | None
 ```
 
-`provider` và `model` không nằm trong request: gateway tra từ `model_routing[role]` của `release_id` (mục 12). Domain không thể tự chọn vendor.
+`provider` và `model` không nằm trong request: gateway tra từ `model_routing[role]` của `release_id` (mục 12) qua port `ReleaseRouteLookup`. Domain không thể tự chọn vendor.
 
 ## 5. Pipeline của gateway
 
@@ -154,19 +157,29 @@ sequenceDiagram
   participant A as Adapter
   C->>G: generate(request)
   G->>DB: lookup (step_id, call_key)
-  G->>P: check egress (provider, classes, revisions, op)
-  P->>DB: insert egress_events ALLOW or DENY
+  G->>P: precheck egress (fail fast, before waiting for a slot)
   alt DENY
+    P->>DB: insert egress_events DENY
     G-->>C: RIGHTS_DENIED
   end
-  G->>DB: acquire llm_slot
-  G->>DB: TX reserve budget chain, insert model_invocations RESERVED
-  G->>A: invoke (no DB transaction held)
-  A-->>G: RawResult or error
-  G->>DB: TX settle budget, finalize invocation, store artifacts
-  G->>DB: release llm_slot
+  loop each attempt
+    G->>DB: acquire llm_slot
+    G->>P: check egress again (provider, classes, revisions, op)
+    P->>DB: insert egress_events ALLOW or DENY
+    alt DENY
+      G->>DB: release llm_slot
+      G-->>C: RIGHTS_DENIED
+    end
+    G->>DB: TX budget_reserve (budget chain + model_invocations RESERVED)
+    G->>A: invoke (no DB transaction held)
+    A-->>G: RawResult or error
+    G->>DB: TX budget_settle, finalize invocation, store artifacts
+    G->>DB: release llm_slot
+  end
   G-->>C: GenerationResult or NieError
 ```
+
+Policy được đánh giá lại **sau khi lấy được slot và trước mọi lần thử** (kể cả retry và repair), nên grant bị thu hồi trong lúc chờ slot hoặc backoff chặn đúng lần gửi kế tiếp. Với runtime `EXPERIMENT`/`EVALUATION`, lần kiểm này đòi thêm op `BENCHMARK_USE` trên project synthetic của dataset version (`13-security-rights-and-data-flow.md`).
 
 Invariants:
 
@@ -177,13 +190,13 @@ Invariants:
 - **GW-05** `finish_reason != "stop"` không bao giờ trả về domain như kết quả hợp lệ.
 - **GW-06** Request/response artifact ghi vào `data/artifacts/<sha256>` (local). Header `Authorization` không bao giờ nằm trong artifact.
 - **GW-07** Một lần thử = một hàng invocation (`attempt_no`), kể cả repair.
-- **GW-08** `(step_id, call_key)` đã có hàng `OK` và artifact còn: trả lại kết quả cũ, không gọi lại. Mỗi lệnh ngoài workflow (eval, decision) cũng phải thuộc một step.
+- **GW-08** `(step_id, call_key)` đã có hàng `OK` và artifact còn: trả lại kết quả cũ, không gọi lại. Mọi lệnh gọi, kể cả eval, judge, `HypothesisDesigner` và decision, đều thuộc một step của một run (run kind `EXPERIMENT` hoặc `EVALUATION` khi không phải production) và một project.
 
-Schema ở `04-domain-and-data-model.md` mục 4.8 đã có `call_key`, `error_code`, `purpose`, `provider_request_id`, `created_at` và unique `(step_id, call_key, attempt_no)`. Cần thêm [PROPOSAL]: `error_detail_code text`, `usage_estimated bool`, `system_fingerprint text`, `price_window text` (`PEAK|OFF_PEAK`), `settled_at timestamptz`; thêm các cột này vào danh sách được UPDATE của trigger append-only (04, mục 5).
+Cột ledger (`call_key`, `step_attempt`, `error_code`, `error_detail_code`, `usage_estimated`, `system_fingerprint`, `price_window`, `provider_request_id`, `settled_at`), unique `(step_id, call_key, attempt_no)` và danh sách cột được UPDATE: `04-domain-and-data-model.md` mục 4.8 và 5.
 
 ## 6. Provider profile
 
-`configs/providers/<provider_id>.yaml`. Hash của file đi vào release manifest. Không chứa secret; key đọc từ env theo runtime. Ví dụ chỉ dùng placeholder:
+`configs/providers/<provider_id>.yaml`. Hash của file đi vào release manifest (`provider_profile_sha256`, theo `provider_id`). Không chứa secret; key đọc từ env theo runtime. Ví dụ chỉ dùng placeholder:
 
 ```yaml
 provider_id: example-llm
@@ -268,11 +281,11 @@ WHERE slot_no = (
   FOR UPDATE SKIP LOCKED
   LIMIT 1)
 RETURNING slot_no;
--- 0 hàng: chờ có jitter, vẫn kiểm tra cancel và lease của run
+-- 0 hàng: chờ có jitter, vẫn kiểm tra cancel và lease của run (port RunFence)
 -- trả slot: UPDATE llm_slots SET holder=NULL, lease_expires_at=NULL WHERE slot_no=:n AND holder=:holder;
 ```
 
-`ttl = read_timeout_s + 60`. Số hàng = giới hạn concurrency (hiện 2, `config.py:48`). `llm_slots` nằm trong từng database, nên `nie` và `nie_exp` có hai bảng riêng: "toàn cục" chỉ đúng trong một database. Cấu hình production 2, experiment 1, và không chạy experiment nặng cùng lúc với production.
+`ttl = read_timeout_s + 60`. Số hàng = giới hạn concurrency (hiện 2, `config.py:48`). Hoãn được: khi chỉ có một worker process (trước khi `exp-worker` chạy), semaphore trong process là đủ (`15-implementation-roadmap.md`). `llm_slots` nằm trong từng database, nên `nie`, `nie_exp` và `nie_eval` có ba bảng riêng: "toàn cục" chỉ đúng trong một database. Cấu hình production 2, experiment 1, eval 1, và không chạy experiment hay eval nặng cùng lúc với production.
 
 ### 8.2 Ước lượng cận trên
 
@@ -287,8 +300,10 @@ Luôn dùng giá peak và cache miss. Hệ số bytes/2 là [ASSUMPTION] cố ý
 
 Bảng `budget_accounts` định nghĩa ở `04-domain-and-data-model.md` mục 4.8; cột `parent_account_id` biểu diễn chuỗi RUN → PROJECT → GLOBAL_*, `period` và `period_start` phân kỳ.
 
+Reserve và settle được đóng gói thành hàm `SECURITY DEFINER` `budget_reserve` và `budget_settle` (chủ hàm `nie_owner`, cố định `search_path`), có trong cả ba database vì dùng chung Alembic schema. Role runtime không `UPDATE` trực tiếp `budget_accounts` và không tự `INSERT` hàng ledger (grant ở `09-evolution-engine.md` mục 7.2): `budget_reserve` khóa chuỗi, kiểm trần và chèn hàng `RESERVED`; `budget_settle` chỉ settle đúng hàng đó, đúng một lần, với `cost >= 0`. SQL dưới đây là thân của hai hàm.
+
 ```sql
--- RESERVE: một transaction
+-- budget_reserve
 BEGIN;
 WITH RECURSIVE chain AS (
   SELECT id, parent_account_id FROM budget_accounts WHERE id = :leaf_id
@@ -306,12 +321,12 @@ WHERE id = ANY(:ids)
                     AND x.spent_usd + x.reserved_usd + :reserve > x.limit_usd)
 RETURNING id;
 -- rowcount <> số phần tử của :ids → ROLLBACK, BUDGET_EXHAUSTED
-INSERT INTO model_invocations (id, step_id, call_key, attempt_no, status, reserved_usd,
+INSERT INTO model_invocations (id, step_id, step_attempt, call_key, attempt_no, status, reserved_usd,
        budget_account_id, egress_event_id /* , ... */)
-VALUES (:inv, :step, :call_key, :attempt, 'RESERVED', :reserve, :leaf_id, :egress /* , ... */);
+VALUES (:inv, :step, :step_attempt, :call_key, :attempt, 'RESERVED', :reserve, :leaf_id, :egress /* , ... */);
 COMMIT;
 
--- SETTLE: một transaction
+-- budget_settle (gateway ghi các cột kết quả khác khi hàng còn RESERVED, cùng transaction)
 BEGIN;
 UPDATE model_invocations
 SET status = :status, cost_usd = :cost, settled_at = now() /* usage, model_returned, ... */
@@ -335,6 +350,8 @@ Quy tắc settle:
 | Read timeout, mất kết nối sau khi gửi, 5xx | `OUTCOME_UNKNOWN` | = `reserved_usd` |
 | Reaper: `RESERVED` quá `read_timeout_s + 120` | `OUTCOME_UNKNOWN` | = `reserved_usd` |
 
+Trần một lệnh gọi: nếu `reserve > max_cost_usd` của task thì từ chối trước khi reserve, `BUDGET_EXHAUSTED` detail `PER_CALL_LIMIT`, step `FAILED_FINAL` (nâng trần cần release hoặc task mới, resume không giúp). Account trong chuỗi hết tiền là trường hợp khác: run `BLOCKED_BUDGET`.
+
 Reconcile muộn (response về sau khi reaper đã settle): đổi sang `OK`, `spent_usd += cost - reserved_usd` trong cùng transaction [PROPOSAL].
 
 - **BUD-01** `spent_usd + reserved_usd <= limit_usd` đúng sau mọi lần reserve, với mọi account trong chuỗi.
@@ -357,12 +374,13 @@ Chỉ dùng 9 error code của contract; chi tiết nằm ở `error_detail_code
 | JSON hỏng, rỗng, sai schema sau repair | `INVALID_SCHEMA` | | không |
 | `finish_reason=length` | `SEMANTIC_INVALID` | `TRUNCATED` | không (đổi `max_tokens` là quyết định của workflow) |
 | `finish_reason=content_filter` | `SEMANTIC_INVALID` | `CONTENT_FILTER` | không |
-| Reserve thất bại | `BUDGET_EXHAUSTED` | scope bị chặn | không |
+| Reserve thất bại vì account hết tiền | `BUDGET_EXHAUSTED` | scope bị chặn | không (run `BLOCKED_BUDGET`) |
+| Reserve vượt trần một lệnh gọi | `BUDGET_EXHAUSTED` | `PER_CALL_LIMIT` | không (step `FAILED_FINAL`) |
 | Policy DENY | `RIGHTS_DENIED` | reason code ở 13 | không |
 
 Retry:
 
-- Tối đa 4 lần thử tổng cộng cho một `(step_id, call_key)` [diễn giải của "max 4"]; chờ `min(60, 2^n) * uniform(0.5, 1.5)` giây, tôn trọng `Retry-After` nếu có.
+- Tối đa 4 lần thử cho một `(step_id, call_key, step_attempt)` [diễn giải của "max 4"], đếm theo hàng `model_invocations`; resume tăng `step_attempt` nên có 4 lần mới, còn `attempt_no` vẫn tăng tiếp. Chờ `min(60, 2^n) * uniform(0.5, 1.5)` giây, tôn trọng `Retry-After` nếu có.
 - Mỗi lần thử reserve và settle riêng; trả slot trong lúc chờ.
 - Retry transport chỉ ở gateway. Workflow không retry lại `PROVIDER_TIMEOUT`/`RATE_LIMIT` ngay; nó đưa step về trạng thái theo `12-workflow-state-machines.md`.
 - Không lưu hay log body lỗi nguyên văn (có thể chứa lại nội dung gửi đi).
@@ -374,7 +392,7 @@ Circuit breaker [PROPOSAL]: khóa theo `(provider, model)`, trong process. Mở 
 1. Schema (JSON Schema 2020-12) là file trong prompt bundle, tham chiếu bằng id.
 2. Parse đúng một object JSON; validate bằng code, `additionalProperties: false` nơi hợp lệ.
 3. Sai: **đúng một** repair attempt. Output hỏng được gửi lại dưới dạng `UNTRUSTED_DATA` kèm đường dẫn lỗi schema (không kèm giá trị).
-4. Vẫn sai: `INVALID_SCHEMA`. Không có giá trị mặc định rỗng. Với reviewer/validator, lỗi này tạo finding `BLOCKER` (ADR-015), thay cho hành vi fail-open ở `writing/engine.py:379-393`.
+4. Vẫn sai: `INVALID_SCHEMA`. Không có giá trị mặc định rỗng. Với reviewer/validator, lỗi này tạo finding `BLOCKER` (ADR-015), thay cho hành vi fail-open ở `writing/engine.py:379-393`: `detector_id = review.schema_invalid` (reviewer không gọi được: `review.unavailable`). Hai finding hạ tầng này không dismiss được, chỉ đóng khi review chạy lại thành công (`06-narrative-memory-and-canon.md`).
 5. Schema hợp lệ không có nghĩa nội dung đúng. Kiểm tra ngữ nghĩa (quote có thật, id tồn tại, số thứ tự trong dải) thuộc domain và trả `SEMANTIC_INVALID`.
 
 ## 11. Role và tham số khởi đầu
@@ -445,10 +463,14 @@ class DecisionState:
 | `reason` | Khi |
 |---|---|
 | `LOW_CONFIDENCE` | rơi vào dải abstain |
-| `PROVIDER_ERROR` | lỗi transport/HTTP, hoặc model trả về lệch version đã pin |
+| `PROVIDER_ERROR` | lỗi transport/HTTP |
+| `VERSION_MISMATCH` | model trả về lệch version đã pin, hoặc model/rubric version lệch profile |
 | `INVALID_SCHEMA` | response không đúng schema |
 | `TASK_NOT_ALLOWED` | task/nhãn ngoài allowlist |
-| `OUT_OF_DISTRIBUTION` | ngôn ngữ/rubric chưa calibrate, state bị cắt, rules không khớp |
+| `NO_RULE_MATCH` | `rules` không có luật khớp |
+| `UNCALIBRATED` | ngôn ngữ hoặc rubric chưa calibrate |
+| `INPUT_TRUNCATED` | state bị cắt |
+| `MODEL_ABSTAINED` | model chọn nhãn `OTHER`/`ABSTAIN` |
 | `POLICY_DENIED` | egress bị từ chối |
 | `BUDGET_EXHAUSTED` | reserve thất bại |
 
@@ -457,14 +479,14 @@ Danh sách cấm: phát hiện mâu thuẫn/timeline/số học, quyết định
 ### 13.2 `RulesDecisionProvider`
 
 - Bảng luật versioned (YAML): `(taxonomy_code, source, genre) → severity`; luật escalation theo số BLOCKER mở, số vòng sửa, chi phí còn lại.
-- Không khớp luật: `abstain` (`OUT_OF_DISTRIBUTION`). `confidence = null`, `confidence_kind = NONE`, `probabilities = null`.
+- Không khớp luật: `abstain` (`NO_RULE_MATCH`). `confidence = null`, `confidence_kind = NONE`, `probabilities = null`.
 - `model_version = "rules@" + sha256(file)[:12]`. Chi phí 0, tái lập `EXACT`. Là provider mặc định và baseline so sánh.
 
 ### 13.3 `LlmJsonDecisionProvider`
 
 - Gọi `ModelGateway` với `response_schema` là enum nhãn cộng nhãn `ABSTAIN`.
 - Không dùng độ tự tin tự khai của LLM làm xác suất: `confidence = null`, `confidence_kind = NONE`, `probabilities = null`. Có thể lấy phiếu N=3 để có tỉ lệ phiếu [PROPOSAL], tính là chi phí riêng.
-- Schema hỏng sau repair: `abstain`.
+- Nhãn `ABSTAIN`: `abstain` (`MODEL_ABSTAINED`). Schema hỏng sau repair: `abstain` (`INVALID_SCHEMA`).
 
 ### 13.4 `JevDecisionProvider`
 
@@ -527,7 +549,7 @@ Response (ví dụ cấu trúc, số minh họa):
 | `{type:"choice", choice, confidence, probabilities}` | `choice` hoặc `abstain` theo mục 14 | nguyên văn | nguyên văn |
 | `{type:"score", score, confidence, legend, probabilities}` | `score` (có thể là số lẻ, trung bình theo xác suất) hoặc `abstain` | nguyên văn | nguyên văn |
 
-`confidence_kind = CONCENTRATION`; `score` có `scale = {min: 0, max: số mức - 1}`. `model` → `model_version`; khác id đã pin thì kết quả thành `abstain` và cảnh báo drift. `cost_usd = input_tokens * 0.042 / 1e6` (output miễn phí).
+`confidence_kind = CONCENTRATION`; `score` có `scale = {min: 0, max: số mức - 1}`. `model` → `model_version`; khác id đã pin thì kết quả thành `abstain` (`VERSION_MISMATCH`) và cảnh báo drift. `cost_usd = input_tokens * 0.042 / 1e6` (output miễn phí).
 
 Lỗi: 400 (gồm `max_tokens_exceeded`), 413, 415, 422 → `INTERNAL_DEFECT`; 401 → `NEEDS_USER_INPUT`; 429, 529 → `RATE_LIMIT` (retry). Body 422 có thể chứa field `input` (echo nội dung): không log. Timeout phía server không được tài liệu hóa; client timeout 10 s [PROPOSAL]. API không có idempotency key, seed, temperature, nên tái lập tối đa là `EVIDENCE_REPLAY`.
 
@@ -550,16 +572,16 @@ Jev ở early access từ 2026-09. Không giả định nó cải thiện chất
 
 ## 14. Abstention và decision policy
 
-NIE tính abstention. Ngưỡng nằm trong `decision.thresholds` của release, theo `(task, question_id, provider, model_version, rubric_version, language)`.
+NIE tính abstention. Ngưỡng nằm trong `decision.thresholds` của release: một danh sách, mỗi phần tử khóa theo `(task, question_id, provider, model_version, rubric_version, language)`, có `type`, ngưỡng đúng theo type và `calibration_profile` (`specs/harness-release-manifest.v2.schema.json`).
 
-| Type | Abstain khi | Giá trị khởi đầu (chỉ cho shadow) |
-|---|---|---|
-| boolean | `T_lo < p < T_hi` | 0.3 / 0.7 (gợi ý vendor) |
-| choice | `p_max < T_p` hoặc `p1 - p2 < T_m` hoặc nhãn `OTHER`/`ABSTAIN` | `T_p`, `T_m` học từ calibration set |
-| score | `confidence < T_c` | 0.5 (gợi ý vendor) |
-| mọi type | ngôn ngữ chưa calibrate, state bị cắt, model/rubric version lệch profile, lỗi provider | luôn abstain |
+| `type` | Trường ngưỡng | Abstain khi (`reason`) | Giá trị khởi đầu (chỉ cho shadow) |
+|---|---|---|---|
+| boolean | `lo`, `hi` (`T_lo`, `T_hi`) | `lo < p < hi` (`LOW_CONFIDENCE`) | 0.3 / 0.7 (gợi ý vendor) |
+| choice | `p`, `margin` (`T_p`, `T_m`) | `p_max < p` hoặc `p1 - p2 < margin` (`LOW_CONFIDENCE`); nhãn `OTHER`/`ABSTAIN` (`MODEL_ABSTAINED`) | học từ calibration set |
+| score | `confidence` (`T_c`) | `confidence` của kết quả dưới ngưỡng (`LOW_CONFIDENCE`) | 0.5 (gợi ý vendor) |
+| mọi type | | ngôn ngữ/rubric chưa calibrate (`UNCALIBRATED`), state bị cắt (`INPUT_TRUNCATED`), model/rubric version lệch profile (`VERSION_MISMATCH`), lỗi provider (`PROVIDER_ERROR`) | luôn abstain |
 
-Không có `calibration_profile` hợp lệ: provider chỉ được chạy shadow.
+Không có `calibration_profile` hợp lệ (`null`): provider chỉ được chạy shadow.
 
 | Kết quả | Hành động code cho phép |
 |---|---|
@@ -571,7 +593,7 @@ Không có `calibration_profile` hợp lệ: provider chỉ được chạy shad
 - **DEC-02** Decision không hạ severity của `BLOCKER`, không đóng hay dismiss finding.
 - **DEC-03** Hành động phải thuộc allowlist theo task; giá trị ngoài allowlist = `abstain`.
 - **DEC-04** `schema hợp lệ`, `confidence`, `đúng ngữ nghĩa` và `calibrated trên dữ liệu NIE` là bốn thuộc tính riêng.
-- **DEC-05** Mọi lần gọi ghi `decision_invocations`; lệnh gọi ra ngoài đồng thời có hàng `model_invocations` (ledger, egress, budget). Cần cột `invocation_id` nối hai bảng [PROPOSAL].
+- **DEC-05** Mọi lần gọi ghi `decision_invocations`; lệnh gọi ra ngoài đồng thời có hàng `model_invocations` (ledger, egress, budget), nối bằng `decision_invocations.invocation_id` (04).
 
 ## 15. Calibration protocol
 
@@ -602,7 +624,10 @@ Lưu ý thống kê: với 200 case, sai số của ECE và macro-F1 có thể l
 | GW-T03 | Kill process giữa `invoke` → hàng `RESERVED`; reaper settle `OUTCOME_UNKNOWN` |
 | GW-T04 | `finish_reason=length` → `SEMANTIC_INVALID`, không có chương nào được commit |
 | GW-T05 | JSON rỗng hai lần → đúng 2 invocation, `INVALID_SCHEMA` |
-| GW-T06 | 429 liên tục → đúng 4 lần thử, không nhân với retry của workflow |
+| GW-T06 | 429 liên tục → đúng 4 lần thử, không nhân với retry của workflow; resume (`step_attempt` mới) thử lại được |
+| GW-T09 | Revoke grant trong lúc chờ slot hoặc backoff → không có HTTP request nào sau đó, có `egress_events` DENY |
+| GW-T10 | Lệnh `EXPERIMENT`/`EVALUATION` qua adapter giả không-local: thiếu grant → DENY; có grant (`BENCHMARK_USE`, `EXTERNAL_PROCESSING`) → egress event ALLOW |
+| GW-T11 | `reserve > max_cost_usd` → `PER_CALL_LIMIT`, 0 hàng ledger, step `FAILED_FINAL` |
 | GW-T07 | Cùng `idempotency_key` gọi lại → không có HTTP request mới |
 | GW-T08 | Contract test adapter bằng fixture response tự viết (không dùng API thật trong CI) |
 | DEC-T01 | Provider trả "hạ BLOCKER" → severity không đổi |
@@ -619,4 +644,3 @@ Lưu ý thống kê: với 200 case, sai số của ECE và macro-F1 có thể l
 - **OD-09** Embeddings: hoãn; port chỉ khai báo.
 - Chưa gọi thử DeepSeek hay Jev: giá trị `model` trả về, việc tính phí khi lỗi/timeout, mốc giờ tính giá peak đều chưa xác minh.
 - Hệ số ước lượng token cho tiếng Việt/Trung cần đo từ ledger.
-- Các cột [PROPOSAL] chưa có trong `04-domain-and-data-model.md`: `model_invocations.error_detail_code`, `usage_estimated`, `system_fingerprint`, `price_window`, `settled_at`; `decision_invocations.invocation_id`.

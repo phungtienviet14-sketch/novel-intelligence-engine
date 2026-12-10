@@ -9,7 +9,7 @@ Biên module được cưỡng chế bằng test import, không bằng quy ướ
 
 ## Bối cảnh
 
-- APP có khoảng 4,7-4,9 nghìn dòng Python, 125 unit test pass, 4 migration, một pipeline viết chạy được; **0 commit, không remote** (`../01-discovery-report.md` mục 4).
+- APP có khoảng 4,7-4,9 nghìn dòng Python, 125 unit test pass, 4 migration, một pipeline viết chạy được; lúc khảo sát chưa có commit và remote (`../01-discovery-report.md` mục 4), đến 2026-12-10 đã có commit và remote private.
 - Có 10 lỗi nghiêm trọng D1-D10, tất cả sửa được cục bộ.
 - PACK viết như thể chưa có code; `PACK\CLAUDE.md` yêu cầu không tạo app cạnh tranh.
 - Một người phát triển, máy 16 GB, không GPU.
@@ -27,9 +27,9 @@ Biên module được cưỡng chế bằng test import, không bằng quy ướ
 ## Quyết định
 
 1. Một repository, một package domain `nie_core`, các process `api`, `worker` từ một image; `exp-worker` và lệnh `eval` là biến thể cấu hình của cùng image.
-2. Module đích: `platform`, `policy`, `gateway`, `decisions`; domain `projects`, `sources`, `knowledge`, `canon`, `retrieval`; `writing`, `agents`, `evaluation`, `workflow`, `releases`, `evolution`. Chi tiết: `../03-c4-architecture.md`.
+2. Module đích: `platform`, `policy`, `gateway`, `decisions`; domain `projects`, `sources`, `knowledge`, `canon`, `retrieval`; `writing`, `agents`, `evaluation`, `workflow`, `releases`, `evolution`. Tầng dưới cần gọi tầng trên thì khai báo port, `application` hoặc `worker` tiêm hiện thực. Chi tiết: `../03-c4-architecture.md`.
 3. Di chuyển module kiểu strangler: mỗi phase chuyển một khu vực, giữ test xanh, không đổi tên hàng loạt trong một commit.
-4. P0 trước mọi thay đổi code: commit, remote private, backup.
+4. P0 trước mọi thay đổi code: commit và push lên remote private (đã làm 2026-12-10), backup kèm restore drill và chạy integration test (chưa làm).
 
 ## Bất biến
 

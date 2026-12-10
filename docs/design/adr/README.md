@@ -1,7 +1,7 @@
 # Chỉ mục ADR
 
 Gom ba tập quyết định: APP ADR-001..012, PACK ADR-001..006 và ADR mới 013..021 của thiết kế này.
-ADR mới đánh số từ 013 để không trùng; không file ADR cũ nào bị sửa.
+ADR mới đánh số từ 013 để không trùng; không file ADR cũ nào bị sửa. Việc chấp nhận một OD theo khuyến nghị (uỷ quyền trong chat ngày 2026-12-10, `../16-open-decisions.md`) không đổi trạng thái ADR.
 Cột "Sau khi duyệt" chỉ có hiệu lực khi chủ dự án duyệt ADR tương ứng; cho tới lúc đó ADR mới ở trạng thái Proposed.
 
 Ký hiệu: **Còn hiệu lực** (giữ nguyên quyết định); **Bổ sung/sửa** (amended: phần lõi giữ, một số điểm đổi); **Bị thay** (superseded, toàn bộ hoặc một phần).
@@ -54,6 +54,6 @@ Sáu ADR của PACK thiếu ngày, bối cảnh, phương án và điều kiện
 
 ## Mở/Chưa xác minh
 
-- Toàn bộ ADR 013-021 chờ chủ dự án duyệt; các quyết định mở: OD-01..OD-13 trong `../16-open-decisions.md`.
-- OD-10: nơi đặt tài liệu thiết kế và ADR trong repository của APP.
+- Toàn bộ ADR 013-021 chờ chủ dự án duyệt việc triển khai. OD-01..OD-13 đã chấp nhận theo khuyến nghị; grant cho sách (OD-02), consent gửi draft/brief theo project (OD-03), chi tiền thật (OD-04) và provider mới (OD-05, OD-06) vẫn cần xác nhận riêng (`../16-open-decisions.md`).
+- OD-10 (phương án B): bản nháp đã nằm trong `APP\docs\design` [VERIFIED: `git ls-files`, 2026-12-10]; cần chép lại bản đã sửa.
 - Chưa rà lại từng câu của APP ADR-002, 003, 005 với hành vi code (chỉ đọc ADR và code liên quan lỗi D1-D10).

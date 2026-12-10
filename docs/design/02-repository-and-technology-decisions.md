@@ -25,7 +25,7 @@ Chi phí công sức là ước lượng cho một người [ASSUMPTION]. Nhận
 | T5 | Redis | Bỏ | giữ làm semaphore | ADR-017 (OD-07) |
 | T6 | Schema validation | Pydantic + JSON Schema 2020-12 | chỉ prompt/strict tool của provider | ADR-018, ADR-020 |
 | T7 | Observability | Ledger trong DB + log JSON | OTel stack, Langfuse, SaaS | — |
-| T8 | Frontend | Static tới P4, sau đó React + Vite | SPA ngay | — (OD-08) |
+| T8 | Frontend | Static; React + Vite khi màn duyệt cần (hoãn được) | SPA ngay | — (OD-08) |
 | T9 | Packaging | Docker Compose + `scripts/dev.ps1` | native, k8s, desktop app | ADR-013 |
 | T10 | Provider adapter | Port riêng + `httpx` | LiteLLM, SDK, LangChain | ADR-016, ADR-020 |
 | T11 | Artifact storage | Filesystem content-addressed | bytea, MinIO/S3 | ADR-018 |
@@ -37,7 +37,7 @@ Chi phí công sức là ước lượng cho một người [ASSUMPTION]. Nhận
 
 | Phương án | C1 | C2 | C3 | C4 | C5 | Ghi chú |
 |---|---|---|---|---|---|---|
-| **Evolve APP** | tốt | khoảng 14,5-18,5 tuần cho P0-P6 (`15-implementation-roadmap.md`) | tốt | tốt (expand/contract) | cao | Giữ: commit nguyên tử, queue SKIP LOCKED, pipeline 2 bản + so cặp ẩn danh, EPUB reader, 125 unit test |
+| **Evolve APP** | tốt | khoảng 20,5-24,5 tuần cho P0-P6, trong đó P3+P4 khoảng 3 tháng (`15-implementation-roadmap.md`) | tốt | tốt (expand/contract) | cao | Giữ: commit nguyên tử, queue SKIP LOCKED, pipeline 2 bản + so cặp ẩn danh, EPUB reader, 125 unit test |
 | Rewrite | tốt | thêm khoảng 4-6 tuần chỉ để đạt lại chức năng hiện có | tốt | kém | thấp | Không lỗi D1-D10 nào đòi viết lại: đều sửa được cục bộ |
 | App thứ hai song song | kém | cao nhất | vừa | kém | thấp | `PACK\CLAUDE.md` mục 1.4 cấm |
 | Fork upstream | tuỳ | cao (đổi DB, port code) | kém (license GPL/AGPL, relay bên thứ ba) | kém | rất thấp | Không repo nào đạt (mục 3) |
@@ -52,7 +52,7 @@ Chi phí công sức là ước lượng cho một người [ASSUMPTION]. Nhận
 | SQLite | Không daemon | Một writer; phải viết lại queue, partial index, JSONB, phân quyền role | Port 4 migration + test |
 | PostgreSQL managed (cloud) | Không vận hành | Văn bản và canon rời máy; phí hàng tháng | Trái C3 |
 
-**Chọn:** PostgreSQL, thêm database `nie_exp` và role `nie_exp`, `nie_eval` trên cùng instance. Cô lập bằng role/database yếu hơn cô lập máy; chấp nhận cho một người dùng vì candidate chỉ là cấu hình (ADR-019). **Xem lại khi:** Phase 7 cho chạy code candidate.
+**Chọn:** PostgreSQL, ba database `nie`, `nie_exp`, `nie_eval` cùng schema Alembic và các role `nie_owner`, `nie_app`, `nie_exp`, `nie_ctl`, `nie_eval` trên cùng instance (`09-evolution-engine.md` mục 7). Cô lập bằng role/database yếu hơn cô lập máy; chấp nhận cho một người dùng vì candidate chỉ là cấu hình (ADR-019). **Xem lại khi:** Phase 7 cho chạy code candidate.
 
 ### T3. Search và vector
 
@@ -90,7 +90,7 @@ Test: bộ 50 truy vấn (alias Việt có/không dấu, tên Hán 2-4 chữ, v�
 | **Bỏ** | Bớt container (limit 256 MB), bớt dependency, readiness không phụ thuộc thứ không dùng | Mất sẵn pub/sub; wake-up bằng poll |
 | Giữ và cài semaphore | Đúng ADR-010 | Semaphore chưa hề được viết; thêm nơi giữ trạng thái |
 
-Bằng chứng: Redis chỉ dùng cho health check (`health.py:36-42`) nhưng `health.py:96` vẫn đòi Redis để ready. **Chọn:** bỏ; thay bằng bảng `llm_slots` (OD-07). **Chi phí:** khoảng 0,5-1 ngày (compose, `config.redis_url`, `health.py`, marker test, `dev.ps1`, runbook). **Xem lại khi:** poll slot gây tải đáng kể hoặc cần cache chia sẻ đo được.
+Bằng chứng: Redis chỉ dùng cho health check (`health.py:36-42`) nhưng `health.py:96` vẫn đòi Redis để ready. **Chọn:** bỏ (OD-07); giới hạn đồng thời bằng semaphore trong process, chuyển sang bảng `llm_slots` khi `exp-worker` chạy. **Chi phí:** khoảng 0,5-1 ngày (compose, `config.redis_url`, `health.py`, marker test, `dev.ps1`, runbook). **Xem lại khi:** poll slot gây tải đáng kể hoặc cần cache chia sẻ đo được.
 
 ### T6. Schema validation
 
@@ -117,11 +117,11 @@ Bằng chứng: Redis chỉ dùng cho health check (`health.py:36-42`) nhưng `h
 
 | Phương án | Ưu | Nhược |
 |---|---|---|
-| **Mở rộng trang static tới P4, rồi React + TypeScript + Vite cho workspace review** | Không dựng toolchain trước khi biết màn hình cần gì; CSP chặt giữ được | Viết lại một phần UI ở P4 |
+| **Mở rộng trang static; React + TypeScript + Vite cho workspace review khi thực sự cần** | Không dựng toolchain trước khi biết màn hình cần gì; CSP chặt giữ được | Viết lại một phần UI khi chuyển |
 | React ngay P1 | Không viết lại | Lấy thời gian của sửa an toàn |
 | Chỉ server-render/static mãi | Đơn giản | So sánh bản nháp, duyệt canon delta, evidence viewer sẽ khó bảo trì |
 
-**Chọn:** phương án đầu (OD-08). **Chi phí:** workspace React khoảng 2 tuần trong P4; node 26 và pnpm 11 đã có. Output build phục vụ bởi API, không thêm container.
+**Chọn:** phương án đầu (OD-08). **Chi phí:** workspace React khoảng 2 tuần, hoãn được nên có thể rơi sau P4 [ASSUMPTION]; node 26 và pnpm 11 đã có. Output build phục vụ bởi API, không thêm container.
 
 ### T9. Packaging
 
@@ -221,11 +221,11 @@ Kiểm ngày 2026-12-10 bằng `gh api`, **chỉ đọc**: không clone, không 
 2. Mục "chưa có implementation nào trên máy" đã lỗi thời: APP đã tồn tại.
 3. Mục "Do not rebuild: LangGraph, LiteLLM" đã bị APP ADR-010/004 và T4, T10 thay thế.
 4. Không chạy tìm kiếm repo mới; không chứng minh rằng không còn repo nào khác.
-5. Việc "đọc `txt2world` trước khi viết prompt extraction" không thấy được ghi nhận đã làm: đưa vào đầu P3 [PROPOSAL].
+5. Việc "đọc `txt2world` trước khi viết prompt extraction" không thấy được ghi nhận đã làm: đưa vào đầu P3b [PROPOSAL].
 
 ## Mở/Chưa xác minh
 
-- OD-05 (model family thứ hai), OD-07 (bỏ Redis), OD-08 (UI), OD-09 (embedding), OD-10 (nơi đặt tài liệu).
+- OD-05 (model family thứ hai), OD-07 (bỏ Redis), OD-08 (UI), OD-09 (embedding), OD-10 (nơi đặt tài liệu) đã chấp nhận theo khuyến nghị (`16-open-decisions.md`); provider mới theo OD-05 vẫn cần xác nhận riêng.
 - Chưa đo memory thực của stack; chưa đo FTS/trigram với tiếng Việt và chữ Hán.
 - Chưa quét lỗ hổng dependency của APP; chưa xem `uv.lock`.
 - Nhận định về Temporal, LiteLLM, Langfuse, promptfoo, DeepEval là kiến thức chung, chưa kiểm lại ngày 2026-12-10.

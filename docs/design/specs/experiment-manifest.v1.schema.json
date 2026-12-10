@@ -72,8 +72,15 @@
           "uniqueItems": true,
           "items": { "enum": ["DEV", "VALIDATION", "HOLDOUT"] }
         },
-        "case_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
-      }
+        "case_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "validation_use_index": {
+          "description": "Số thứ tự experiment trên VALIDATION version này; controller đếm và áp trần.",
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "if": { "required": ["splits"], "properties": { "splits": { "contains": { "const": "VALIDATION" } } } },
+      "then": { "required": ["validation_use_index"] }
     },
     "evaluators": {
       "type": "array",
@@ -187,12 +194,20 @@
       "additionalProperties": false,
       "required": ["claim", "min_judgments", "min_readers", "blind"],
       "properties": {
-        "claim": { "enum": ["NON_INFERIORITY_ONLY", "SUPERIORITY"] },
+        "claim": {
+          "description": "OWNER_JUDGEMENT: chỉ là phán đoán của chủ dự án, không kèm tuyên bố chất lượng.",
+          "enum": ["OWNER_JUDGEMENT", "NON_INFERIORITY_ONLY", "SUPERIORITY"]
+        },
+        "non_inferiority_margin": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 0.5 },
         "min_judgments": { "type": "integer", "minimum": 40 },
         "min_readers": { "type": "integer", "minimum": 1 },
         "blind": { "const": true }
       },
       "allOf": [
+        {
+          "if": { "required": ["claim"], "properties": { "claim": { "const": "NON_INFERIORITY_ONLY" } } },
+          "then": { "required": ["non_inferiority_margin"] }
+        },
         {
           "if": { "required": ["claim"], "properties": { "claim": { "const": "SUPERIORITY" } } },
           "then": {

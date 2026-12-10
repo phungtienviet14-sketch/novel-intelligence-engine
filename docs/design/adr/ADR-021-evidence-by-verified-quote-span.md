@@ -1,6 +1,6 @@
 # ADR-021: Evidence là quote span được code xác minh
 
-Mọi assertion do model trích phải kèm một đoạn trích mà code tìm thấy nguyên văn trong passage nguồn hoặc trong draft đã chấp nhận.
+Mọi assertion, `knowledge_states`, event và việc mở/đóng thread do model trích phải kèm một đoạn trích mà code tìm thấy nguyên văn trong passage nguồn hoặc trong draft đã chốt hash.
 Offset do code tính, không tin model.
 Quote tồn tại là điều kiện cần, không chứng minh assertion đúng.
 
@@ -27,18 +27,19 @@ Quote tồn tại là điều kiện cần, không chứng minh assertion đúng
 
 1. Extractor trả `quote` + `passage_id` (hoặc draft); code tìm quote.
 2. Chuẩn hoá hai phía như nhau: Unicode NFC, bỏ ký tự vô hình, gộp khoảng trắng. **Không** bỏ dấu, không so mờ.
-3. `evidence_refs`: `assertion_id`, `passage_id` hoặc `draft_id`, `char_start`, `char_end` (trên văn bản gốc, do code ánh xạ lại), `quote_sha256`, `verified_by_code`, `extractor_release_id`. Không cần lưu lại chữ của quote.
-4. Quote không tìm thấy → assertion không được `ACCEPTED`; ghi lại để đo tỷ lệ bịa [PROPOSAL: `lifecycle = REJECTED`, `verified_by_code = false`]. Không có vòng sửa quá một lần.
-5. Quote xuất hiện nhiều lần trong passage → nhận lần đầu và gắn ghi chú [PROPOSAL].
-6. [PROPOSAL] Độ dài quote 12-300 ký tự để tránh trích một từ khớp ngẫu nhiên và tránh chép đoạn dài.
+3. `evidence_refs`: `target_type` (`ASSERTION`, `KNOWLEDGE_STATE`, `EVENT`, `THREAD_OPEN`, `THREAD_CLOSE`) và id đích tương ứng, `passage_id` hoặc `draft_id`, `char_start`, `char_end` (trên văn bản gốc, do code ánh xạ lại), `quote_sha256`, `verified_by_code`, `extractor_release_id`. Không cần lưu lại chữ của quote.
+4. Quote không tìm thấy → mục đó bị loại khỏi delta, **không** lưu hàng `REJECTED`; ghi finding `INFO` (`extract.evidence_rejected`) và đếm trong coverage report để đo tỷ lệ bịa. Chỉ mục bị loại, không chặn cả draft. Không có vòng sửa quá một lần.
+5. Quote xuất hiện nhiều lần → lấy vị trí gần `hint_start` nhất; không có hint thì loại vì mơ hồ [PROPOSAL].
+6. [PROPOSAL] Độ dài quote 12-400 ký tự để tránh trích một từ khớp ngẫu nhiên và tránh chép đoạn dài.
 7. `source_passages` mang `sha256`; passage bất biến theo revision.
-8. Assertion `origin = USER` dựa trên quyết định của người (commit `DECISION`), không cần quote.
+8. Assertion `origin = USER` dựa trên quyết định của người (commit `DECISION`/`CORRECTION`), không cần quote. Bible và thiết lập ban đầu của dự án Original không có draft để trích: vào canon bằng commit `DECISION` với `origin = USER`, luôn cần chủ dự án duyệt (kể cả branch `AUTO_GATED`), được miễn evidence.
+9. Miễn trừ duy nhất còn lại: `legacy.statement` do backfill tạo; code mới không được tạo predicate này.
 
 Luồng trích xuất và commit: `../06-narrative-memory-and-canon.md`.
 
 ## Bất biến
 
-1. Không có assertion `lifecycle = ACCEPTED` do model trích mà thiếu ít nhất một `evidence_refs.verified_by_code = true`.
+1. Không có assertion `lifecycle = ACCEPTED`, `knowledge_states`, event hay thao tác mở/đóng thread do model trích mà thiếu ít nhất một `evidence_refs.verified_by_code = true`.
 2. Evidence của assertion `origin = SOURCE` trỏ tới passage thuộc đúng `source_revision` của branch.
 3. Evidence của assertion `origin = GENERATED` trỏ tới draft có `artifact_sha256` đúng bằng bản được commit.
 4. Evidence không trỏ ra ngoài boundary của snapshot đang dùng.
@@ -66,5 +67,5 @@ Cụ thể hoá APP ADR-006 và PACK ADR-004. Bốn status của ADR-006 đượ
 ## Mở/Chưa xác minh
 
 - Chưa đo tỷ lệ khớp quote với model thật trên tiếng Việt và tiếng Trung.
-- Bible và thiết lập ban đầu của dự án Original không có draft để trích: [PROPOSAL] vào canon qua commit `DECISION` với `origin = USER` khi chủ dự án duyệt; với `AUTO_GATED` cần chốt cách ghi trước P3.
+- Sửa chữ một chương đã commit có thể làm quote cũ không còn trong bản mới: evidence vẫn trỏ draft cũ và được gắn cờ `extract.evidence_stale` (`06` mục 7).
 - OD-11: phạm vi ngôn ngữ đầu tiên.

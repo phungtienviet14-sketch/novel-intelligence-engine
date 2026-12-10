@@ -13,16 +13,16 @@ Liên quan: `04-domain-and-data-model.md`, `06-narrative-memory-and-canon.md`, `
 | project + `canon_branches` + `canon_commits` | cách khởi tạo branch |
 | `context_packs`, retrieval theo tier | scene spec, boundary filter |
 | vòng viết chương, validator, reviewer, revision | stage trước khi viết |
-| `drafts`, `findings`, `approvals`, `CommitService` | approval policy mặc định |
+| `drafts`, `findings`, `approvals`, `planning_artifacts`, `CommitService` | approval policy mặc định |
 | `workflow_runs`/`workflow_steps`, budget, ledger | quyền (rights ops) cần cho từng hành động |
 | gateway, releases, evaluation | validator bổ sung |
 
 | | `ORIGINAL_CREATION` | `NOVEL_CONTINUATION` |
 |---|---|---|
-| Branch | `ORIGINAL` | `SOURCE` (bất biến theo nghĩa chỉ nhận `IMPORT`/`CORRECTION`) + một hay nhiều `CONTINUATION` |
+| Branch | `ORIGINAL` | một `SOURCE` mỗi project (chỉ nhận `IMPORT`/`CORRECTION`, evidence từ mọi revision đã gắn) + một hay nhiều `CONTINUATION` |
 | Nguồn sự thật | quyết định người dùng + chương đã nhận | passage nguồn có evidence + chương đã nhận trên branch |
 | Approval mặc định | `AUTO_GATED` (OD-01) | `HUMAN` |
-| Điều kiện quyền | grant cho phép gửi bản nháp ra provider | grant `DERIVATIVE_GENERATION` còn hiệu lực |
+| Điều kiện quyền | grant nội dung project, ghi sau bước đồng ý lúc tạo project | grant `DERIVATIVE_GENERATION` còn hiệu lực |
 | `first_chapter` | 1 | chương cuối trước boundary + 1 |
 
 ```python
@@ -42,8 +42,8 @@ class ModeStrategy(Protocol):
 Bất biến chung:
 
 1. INV-MODE-01: draft có finding `BLOCKER` đang `OPEN` không bao giờ cập nhật canon, ở cả hai policy.
-2. INV-MODE-02: validator hoặc reviewer không chạy được thì coi là chưa qua (fail closed).
-3. INV-MODE-03: mỗi `canon_commit` ghi `approval_mode`; `AUTO_GATED` chỉ hợp lệ khi có bản ghi standing approval của chủ sở hữu còn hiệu lực.
+2. INV-MODE-02: validator hoặc reviewer không chạy được thì coi là chưa qua (fail closed). Finding của `review.unavailable`, `review.schema_invalid`, `V-BND-01`, `V-INJ-01` và finding quyền/an toàn không dismiss được; chỉ gỡ bằng lần chạy lại thành công, `CommitService` thi hành.
+3. INV-MODE-03: đường commit chọn theo trạng thái draft, không chỉ theo policy của branch. Draft `HUMAN_REVIEW` cần dòng `approvals` gắn đúng hash draft và hash delta, ghi `approval_mode=HUMAN` + `approved_by`, trên mọi branch. Draft `REVIEWING` chỉ commit được khi branch `AUTO_GATED` có standing approval của chủ sở hữu còn hiệu lực, ghi `approval_mode=AUTO_GATED`; branch `AUTO_GATED` thiếu standing approval thì draft sang `HUMAN_REVIEW`.
 4. INV-MODE-04: continuation không ghi gì vào branch `SOURCE`; retcon là branch mới hoặc commit `RETCON` trên branch của chính nó.
 5. INV-MODE-05: một branch có tối đa một run đang hoạt động (chưa ở trạng thái terminal).
 
@@ -69,22 +69,27 @@ sequenceDiagram
   W->>W: ghép chương, cố định artifact_sha256
   W->>VA: validate
   W->>RV: review
-  loop còn BLOCKER và revision dưới 2
+  loop còn BLOCKER sửa được bằng văn và revision dưới 2
     W->>W: RevisionPlanner lập brief
     W->>W: Editor sửa, hash mới
     W->>VA: validate lại toàn bộ
     W->>RV: review lại
   end
-  alt còn BLOCKER
-    W-->>U: QUALITY_BLOCKED, run WAITING_FOR_INPUT
-  else policy HUMAN
-    W-->>U: HUMAN_REVIEW, run REVIEW_REQUIRED
-    U-->>W: approval
-  end
-  W->>EX: canon delta gắn hash
-  EX-->>W: delta + quote
+  W->>EX: trích canon delta gắn hash
+  EX-->>W: delta + quote (artifact, chưa ghi bảng canon)
   W->>CS: verify evidence và mâu thuẫn typed
-  CS->>CS: transaction: lock branch, so head_seq, commit seq+1
+  alt còn BLOCKER
+    W-->>U: draft HUMAN_REVIEW, run WAITING_FOR_INPUT
+    U->>CS: xử lý finding, approve (hash draft + hash delta)
+    CS->>CS: commit approval_mode=HUMAN
+  else AUTO_GATED có standing approval còn hiệu lực
+    W->>CS: commit approval_mode=AUTO_GATED
+  else policy HUMAN hoặc thiếu standing approval
+    W-->>U: draft HUMAN_REVIEW, run REVIEW_REQUIRED
+    U->>CS: approve (hash draft + hash delta)
+    CS->>CS: commit approval_mode=HUMAN
+  end
+  Note over CS: một transaction: lock branch, so head_seq, commit seq+1, ghi chương, entity, assertion, evidence
 ```
 
 Khác với hiện tại [VERIFIED]: chương hỏng vẫn được commit với cờ `accepted_with_flags` (`writing/engine.py:477-499`), judge trả JSON hỏng thì coi như sạch (`writing/engine.py:379-393`), bản sửa không qua lại gate theo cảnh (`writing/engine.py:447`).
@@ -93,7 +98,7 @@ Giữ lại từ hiện tại: hai bản nháp mỗi cảnh, xáo thứ tự r�
 
 Chi tiết trạng thái draft và run: `12-workflow-state-machines.md`. Hai điểm cần cho tài liệu này:
 
-- Draft chỉ chuyển sang `ACCEPTED` trong cùng transaction commit. Quyết định duyệt được ghi ở `approvals` trước đó. [PROPOSAL] Nếu bước kiểm evidence/mâu thuẫn (sau quyết định duyệt) tạo BLOCKER thì không commit, draft ở `HUMAN_REVIEW`, run `WAITING_FOR_INPUT`.
+- Draft chỉ chuyển sang `ACCEPTED` trong cùng transaction commit. Extract và kiểm evidence/mâu thuẫn chạy trước quyết định duyệt, nên một dòng `approvals` phủ cả hash draft và hash delta; không có lượt duyệt delta riêng. Trước commit, delta chỉ là artifact.
 - [PROPOSAL] `REQUEST_CHANGES` đưa draft từ `HUMAN_REVIEW` về `REVISION_REQUIRED`; số lần sửa do người yêu cầu không tính vào giới hạn 2 lần tự động.
 
 ## 3. Original Creation
@@ -145,6 +150,8 @@ Schema id `nie.*.v1` là [PROPOSAL] (xem `07-agent-and-tool-contracts.md`).
 | O8 Chương | plan + context pack | draft, findings, commit | `Writer`, `Editor`, reviewers, `Extractor` | mục 2 |
 | O9 Kết | thread ledger, promises | báo cáo thread chưa trả; người dùng đóng, hoãn hoặc viết thêm | `ContinuityReviewer` | số chương đạt mốc không tự đồng nghĩa hoàn thành |
 
+Output trước khi viết được lưu ở `planning_artifacts` (`04-domain-and-data-model.md`): `project_id`, `branch_id`, `kind`, `version`, `status`, `artifact_sha256`, `based_on_seq`. `kind` là `CONCEPT_SET` (O3), `BIBLE` (O4), `PLOT` (O6); continuation dùng `BOUNDARY_SNAPSHOT`, `STYLE_PROFILE`, `COVERAGE` (C4, C6) và `STRATEGY_SET` (C7). `approvals.subject_id` trỏ tới các dòng này.
+
 Quyết định O3, O5 và duyệt plot [PROPOSAL] luôn cần hành động `HUMAN`; standing approval của `AUTO_GATED` chỉ phủ commit chương. Hiện tại premise do judge tự chọn (`writing/engine.py:223-238`).
 
 Dữ liệu cũ `writing_projects.bible_md` trở thành view sinh ra từ canon; không còn là nguồn sự thật (cách backfill ở `04-domain-and-data-model.md`).
@@ -157,8 +164,8 @@ Trạng thái `UNKNOWN`, `RESEARCH_ONLY`, `AUTHORIZED`, `REVOKED`, `EXPIRED` đ�
 
 | Hành động | `permitted_ops` cần | Chạy được khi |
 |---|---|---|
-| tạo project (vỏ) | không | luôn |
-| parse, segment file import (cục bộ) | `INGEST` | `RESEARCH_ONLY`, `AUTHORIZED` |
+| tạo project (vỏ) | không cần grant có trước | luôn; ghi grant nội dung project sau khi người dùng đồng ý |
+| parse, segment file import (cục bộ) | `INGEST` | có grant active cho `INGEST` (không phụ thuộc status) |
 | phân tích bằng LLM ngoài | `ANALYZE`, `EXTERNAL_PROCESSING` (provider có tên) | `RESEARCH_ONLY`, `AUTHORIZED` |
 | strategy, tạo branch continuation, plan, draft, commit | `DERIVATIVE_GENERATION` + `EXTERNAL_PROCESSING` | chỉ `AUTHORIZED` |
 | export | `EXPORT` | `AUTHORIZED` |
@@ -166,7 +173,7 @@ Trạng thái `UNKNOWN`, `RESEARCH_ONLY`, `AUTHORIZED`, `REVOKED`, `EXPIRED` đ�
 
 Điểm kiểm: tạo continuation (tức C8), enqueue run, đầu mỗi step, egress của gateway (quyết định cuối), commit, export. Bị từ chối thì run sang `BLOCKED_RIGHTS`.
 
-Original Creation cũng cần grant trước khi gửi bản nháp ra ngoài vì gateway mặc định từ chối: [PROPOSAL] màn tạo project hiển thị luồng dữ liệu (provider, vùng xử lý, loại nội dung) và ghi grant `basis=OWN_WORK` với `EXTERNAL_PROCESSING`, `DERIVATIVE_GENERATION`, `INGEST`, `ANALYZE`, `EXPORT`.
+Gateway mặc định từ chối, nên tạo project ở **cả hai mode** có một bước đồng ý tường minh: màn hình (hoặc cờ) hiển thị luồng dữ liệu (provider, vùng xử lý, loại nội dung, kể cả bản nháp và brief), rồi mới ghi grant nội dung project (`source_revision_id` null, `basis=OWN_WORK`, `permitted_ops` gồm `INGEST`, `ANALYZE`, `EXTERNAL_PROCESSING`, `DERIVATIVE_GENERATION`, `EXPORT`, `allowed_providers` = provider đã công khai). Đây cũng là cách đồng ý theo OD-03 được ghi nhận. Không đồng ý thì không có grant và mọi lời gọi ra ngoài bị từ chối. Grant này không bao sách import: continuation vẫn cần grant theo từng revision. P1 có thêm CLI `nie rights grant|revoke|status`.
 
 Hiện trạng [VERIFIED]: không có cổng nào (D1). `python -m nie_core.source.cli <file>` tạo continuation và worker gửi nguyên chương cho LLM (`source/cli.py:39-54`, `source/study.py:181-223`); `external_content_allowed` (`schemas/projects.py:21`) không được đọc. Sách đã import trên đĩa: trạng thái `UNKNOWN`, chặn đến khi có grant (OD-02). Sửa này thuộc P1, không chờ lõi mới.
 
@@ -198,16 +205,18 @@ C5 đứng trước C4 vì boundary quyết định phạm vi được đọc: m
 
 | Stage | Input | Output | Role | Lỗi |
 |---|---|---|---|---|
-| C1-C2 Import | EPUB/text <= `max_upload_bytes` + attestation; grant gắn `source_revision_id`, ghi cùng transaction với revision | `novel_projects`, `novel_sources`, `source_revisions` (bất biến, sha256), `source_chapters` (+`volume_index`, `chapter_index`, `position`); báo cáo: chương thiếu, số trùng, thứ tự nghi ngờ | code | EPUB hỏng: từ chối; số chương trùng giữa các quyển không được nuốt mất (D8, `source/epub.py:108-131`) |
+| C1-C2 Import | EPUB/text <= `max_upload_bytes` + attestation; grant gắn `source_revision_id`, ghi cùng transaction với revision | `novel_projects`, `novel_sources`, `source_revisions` (bất biến, sha256), `project_sources` (role `PRIMARY` hoặc `REFERENCE`, `authority_rank`), `source_chapters` (+`volume_index`, `chapter_index`, `position`); báo cáo: chương thiếu, số trùng, thứ tự nghi ngờ | code | EPUB hỏng: từ chối; số chương trùng giữa các quyển không được nuốt mất (D8, `source/epub.py:108-131`) |
 | C3 Segment | revision | `source_passages` (paragraph, offset, `position`, sha256) | code | offset không khớp: `INTERNAL_DEFECT` |
 | C5 Boundary | revision + chương/đoạn | `boundary_position` = `position` của đoạn cuối được đọc (mã hoá `ordinal * 10000 + paragraph_index`, định nghĩa ở `04-domain-and-data-model.md`) | người dùng | boundary ngoài phạm vi: 422 |
-| C4 Phân tích | passage `position <= boundary_position`; batch không vắt qua boundary, assertion mang `horizon_position` (06) | delta + evidence, note theo batch, báo cáo coverage, conflict register | `Extractor` | batch lỗi: ghi vào coverage, run `PARTIAL`; không giả vờ đã đọc |
-| C4 commit | delta đã verify | `canon_commit` kind `IMPORT` trên branch `SOURCE`, `approval_mode=IMPORT` | CommitService | quote không tìm thấy: assertion bị loại hoặc `INFERRED`, không bao giờ `CONFIRMED` |
-| C6 Snapshot | branch `SOURCE`, boundary | snapshot: trạng thái nhân vật, ma trận tri thức, thread/promise mở, conflict chưa giải, style profile (đặc điểm khái quát), coverage; người dùng duyệt | code + `Planner` (diễn giải) | conflict vật chất chưa quyết: `WAITING_FOR_INPUT` |
-| C7 Strategy | snapshot đã duyệt, ý người dùng | `nie.strategy_set.v1`: 2-4 hướng (bảo thủ, bất ngờ có gài, theo nhân vật, theo chủ đề); mỗi hướng: promise trả/hoãn, thread bị chạm, arc, rủi ro mâu thuẫn, kỳ vọng độc giả, giả định cần duyệt; ghi rõ là giả thuyết, không phải ý tác giả gốc | `Planner` | `SEMANTIC_INVALID` nếu hướng thiếu trường hoặc trích fact ngoài snapshot |
+| C4 Phân tích | passage `position <= boundary_position`; batch không vắt qua boundary, assertion mang `horizon_position` (06) | delta + evidence, note theo batch, báo cáo coverage (`planning_artifacts` `COVERAGE`), conflict register | `Extractor` | batch lỗi: ghi vào coverage, run `PARTIAL`; không giả vờ đã đọc |
+| C4 commit | delta đã verify | `canon_commit` kind `IMPORT` trên branch `SOURCE`, `approval_mode=IMPORT` | CommitService | quote không tìm thấy: assertion bị bỏ khỏi delta, finding `INFO`, đếm vào coverage; không có dòng `REJECTED` |
+| C6 Snapshot | branch `SOURCE`, boundary | snapshot (`planning_artifacts` `BOUNDARY_SNAPSHOT`, `STYLE_PROFILE`): trạng thái nhân vật, ma trận tri thức, thread/promise mở, conflict chưa giải, style profile (đặc điểm khái quát), coverage; người dùng duyệt | code + `Planner` (diễn giải) | conflict vật chất chưa quyết: `WAITING_FOR_INPUT` |
+| C7 Strategy | snapshot đã duyệt, ý người dùng | `nie.strategy_set.v1` (`planning_artifacts` `STRATEGY_SET`): 2-4 hướng (bảo thủ, bất ngờ có gài, theo nhân vật, theo chủ đề); mỗi hướng: promise trả/hoãn, thread bị chạm, arc, rủi ro mâu thuẫn, kỳ vọng độc giả, giả định cần duyệt; ghi rõ là giả thuyết, không phải ý tác giả gốc | `Planner` | `SEMANTIC_INVALID` nếu hướng thiếu trường hoặc trích fact ngoài snapshot |
 | C8 Branch | hướng được chọn | `canon_branches` kind `CONTINUATION` (`parent_branch_id`, `fork_commit_seq`, `boundary_position`, `source_revision_id`, `approval_policy=HUMAN`) + commit `DECISION` | CommitService | grant hết hạn giữa chừng: `RIGHTS_DENIED` |
 | C9 Chương | plan + context pack có boundary filter | draft, findings (thêm validator leakage, overlap), commit | như mục 2 | mặc định `HUMAN_REVIEW` |
 | C10 Export | chương đã commit, op `EXPORT` | file trong `data/artifacts` | code | `RIGHTS_DENIED` |
+
+Nhiều ấn bản hoặc bản dịch: mỗi bản là một `source_revision` riêng gắn vào project qua `project_sources`, cần grant riêng; một branch `SOURCE` của project nhận evidence từ tất cả. Căn đoạn giữa các bản ghi ở `passage_alignments(passage_a, passage_b, confidence, method)`, làm ở P4 và được phép làm tay. [PROPOSAL] `boundary_position` tính theo bản `PRIMARY`; passage của bản `REFERENCE` chỉ vào context khi đã căn tới passage `PRIMARY` không vượt boundary, chưa căn thì loại.
 
 Các pass của C4 (theo pack, `docs/04-NOVEL-CONTINUATION.md` mục 4; cách ghi delta và evidence ở `06-narrative-memory-and-canon.md`): structural, entity, event, state, knowledge, world-rule, thread, style, synthesis. Mỗi `(pass, batch)` là một `workflow_step` idempotent; resume không trả tiền lại. [PROPOSAL] Khoá cache gồm revision, pass, batch, `boundary_position`, prompt bundle, model (hiện `source_notes` chỉ khoá theo model, thiếu version prompt). Ngân sách đọc có trần riêng; hết thì `PARTIAL` kèm coverage, người dùng quyết định đọc tiếp.
 
@@ -216,8 +225,10 @@ Các pass của C4 (theo pack, `docs/04-NOVEL-CONTINUATION.md` mục 4; cách gh
 1. INV-CONT-01: mọi đọc passage, note, assertion, event, knowledge, summary cho C6-C9 đi qua một hàm filter duy nhất theo boundary, `retrieval.visible_scope(project_id, branch_id, seq, position)` (định nghĩa và bộ test canary đầy đủ ở `06-narrative-memory-and-canon.md`).
 2. INV-CONT-02: dẫn xuất tổng hợp (arc digest, style profile, tóm tắt) chỉ tạo từ dữ liệu `<= boundary_position` và được khoá theo boundary.
 3. INV-CONT-03: assertion được lọc theo `revealed_position`, không chỉ theo story time (flashback).
-4. INV-CONT-04: biệt danh hay danh tính chỉ lộ sau boundary không được có trong context. Lọc `entities` và `entity_aliases` theo `first_revealed_position` (cột [PROPOSAL] ở `04-domain-and-data-model.md`); `entities.notes` không đưa vào context của continuation vì không có vị trí lộ.
+4. INV-CONT-04: biệt danh hay danh tính chỉ lộ sau boundary không được có trong context. `entities` không có cột tên: mọi tên là dòng `entity_aliases` có `added_commit_id`, `first_revealed_position` và phạm vi branch; tên hiển thị được suy ra bên trong `visible_scope`. `entities.notes` không đưa vào context của continuation vì không có vị trí lộ.
 5. Đổi boundary sớm hơn tạo branch mới; không sửa branch cũ.
+6. INV-CONT-05: với branch cha kind `SOURCE`, snapshot đọc các commit `IMPORT` và `CORRECTION` của cha tới head của cha (không chỉ tới `fork_commit_seq`), vẫn bị chặn bởi boundary và horizon; `context_packs` ghi `source_seq`. Nhờ vậy phân tích lại nguồn đến được branch continuation đã có.
+7. INV-CONT-06: assertion và summary mang lineage `source_revision_ids`; `visible_scope` loại revision không còn grant active.
 
 Hiện tại không rò được chỉ vì `first_chapter` luôn là cuối + 1 (`source/importer.py:95-131`); study đọc mọi chương và không có cutoff.
 
@@ -239,11 +250,13 @@ Style profile chỉ gồm đặc điểm khái quát (nhịp, khoảng cách tr�
 | `SOURCE_ANALYSIS` | continuation | `SOURCE` | C3, C4, C6 |
 | `STRATEGY` | continuation | `SOURCE` | C7 |
 
-Mỗi step kiểm lại: cancel, quyền, ngân sách, `lease_epoch`. Resume sau trạng thái terminal là run mới có `resumed_from_run_id`.
+Run thí nghiệm và đánh giá (`EXPERIMENT`, `EVALUATION`) không phải mode viết; xem `12-workflow-state-machines.md`.
+
+Mỗi step kiểm lại: cancel, quyền, ngân sách, `lease_epoch`. Revoke chuyển run sang `BLOCKED_RIGHTS` (không terminal), không bao giờ `CANCELLED`. Resume sau trạng thái terminal là run mới có `resumed_from_run_id`.
 
 ## 6. Use case UI
 
-UI mở rộng trang tĩnh đến P4, sau đó React + Vite cho màn review (OD-08). UI chỉ gọi endpoint dưới đây.
+UI mở rộng trang tĩnh đến P4; React + Vite cho màn review (OD-08) hoãn tới khi cần. UI chỉ gọi endpoint dưới đây.
 
 | Use case | Mode | Màn |
 |---|---|---|
@@ -253,7 +266,7 @@ UI mở rộng trang tĩnh đến P4, sau đó React + Vite cho màn review (OD-
 | Xem snapshot, ma trận tri thức, so sánh strategy, tạo branch | continuation | boundary, strategy |
 | Xem draft, findings, canon delta; approve / reject / yêu cầu sửa | cả hai | review |
 | Theo dõi run, tạm dừng, huỷ, chi phí | cả hai | dashboard |
-| Đọc chương, xem canon theo thời điểm, sửa canon (override/retcon), export | cả hai | reader |
+| Đọc chương, xem canon theo thời điểm, sửa canon (override/retcon, gộp/tách entity, alias), sửa chữ chương đã commit, export | cả hai | reader |
 
 ## 7. API
 
@@ -263,12 +276,13 @@ Hiện có [VERIFIED], prefix `/api/v1`: `GET /health`, `GET /health/ready`; `PO
 
 | Method + path | Việc | Ghi chú |
 |---|---|---|
-| `POST /writing/projects` (mở rộng) | thêm `mode` (mặc định `ORIGINAL_CREATION`), `approval_policy_default`, `genre_profile`, `data_class`, `planning_style` | body cũ (`title`, `brief`, `budget_usd`) vẫn hợp lệ |
+| `POST /writing/projects` (mở rộng) | thêm `mode` (mặc định `ORIGINAL_CREATION`), `approval_policy_default`, `genre_profile`, `data_class`, `planning_style`, cờ đồng ý gửi dữ liệu kèm provider đã công khai | có cờ thì ghi grant nội dung project; body cũ (`title`, `brief`, `budget_usd`) vẫn hợp lệ nhưng lời gọi ra ngoài bị từ chối tới khi có grant |
 | `PATCH P` | đổi policy, genre profile | đổi policy ghi `audit_events` |
 | `GET P/rights` | trạng thái suy ra + danh sách grant | |
 | `POST P/rights/grants` | body theo `specs/rights-grant.v1.schema.json` (server gán `id`, `created_by`) | cho revision đã có và cho nội dung của project |
-| `POST P/rights/grants/{grant_id}/revoke` | đặt `revoked_at` | huỷ các run đang cần quyền đó |
-| `POST P/source` | upload multipart gồm file và attestation (thư viện đã có trong `pyproject.toml`) | 403 nếu attestation không cho `INGEST` |
+| `POST P/rights/grants/{grant_id}/revoke` | đặt `revoked_at` | run đang cần quyền đó sang `BLOCKED_RIGHTS`, `lease_epoch+1`, draft đang mở sang `BLOCKED_RIGHTS` |
+| `POST P/source` | upload multipart gồm file và attestation (thư viện đã có trong `pyproject.toml`); ấn bản thêm kèm `role`, `authority_rank` | 403 nếu attestation không cho `INGEST` |
+| `GET P/source/alignments`, `POST P/source/alignments` | xem, ghi tay căn đoạn giữa các ấn bản | [PROPOSAL] P4 |
 | `GET P/source` | inventory, coverage | không trả văn bản nguồn hàng loạt |
 | `POST P/runs` (mở rộng) | `{kind, chapters?, branch_id?}`; mặc định `WRITE_CHAPTERS` | 409 nếu branch đã có run |
 | `GET P/runs`, `GET P/runs/{run_id}` | trạng thái, step, `error_code` | |
@@ -281,15 +295,18 @@ Hiện có [VERIFIED], prefix `/api/v1`: `GET /health`, `GET /health/ready`; `PO
 | `GET P/branches`, `POST P/branches` | branch thay thế / retcon | |
 | `GET P/branches/{branch_id}/canon?seq=` | snapshot | |
 | `POST P/branches/{branch_id}/corrections` | commit `CORRECTION`/`RETCON`, `origin=USER` | cần `expected_head_seq` |
+| `POST P/branches/{branch_id}/entity-corrections` | [PROPOSAL] gộp, tách, thêm hoặc gỡ alias bằng commit `CORRECTION` (`entity_merges`, `entity_aliases`) | cần `expected_head_seq` |
+| `POST P/chapters/{number}/revisions` | [PROPOSAL] sửa chữ chương đã commit trên cùng branch: commit `CORRECTION` + `chapter_revisions`, bản commit mới nhất nhìn thấy được thắng | chạy lại validator, gắn cờ evidence bị ảnh hưởng |
+| `POST P/chapters/{number}/acknowledge-legacy` | [PROPOSAL] "acknowledge legacy chapter": commit `CORRECTION` nâng fact legacy và gỡ `FROZEN` | ngoại lệ duy nhất được commit trên branch `FROZEN`; không thêm dòng `chapters` |
 | `GET P/conflicts`, `POST P/conflicts/{id}/resolve` | | |
 | `GET P/drafts?status=`, `GET P/drafts/{draft_id}` | kèm findings và canon delta | |
-| `POST P/drafts/{draft_id}/findings/{finding_id}/dismiss` | `{reason}` bắt buộc | [PROPOSAL] finding quyền/an toàn không dismiss được |
-| `POST P/drafts/{draft_id}/decision` | `{decision: APPROVE\|REJECT\|REQUEST_CHANGES, reason, expected_sha256, expected_head_seq}` | 409 nếu draft hoặc branch đã đổi |
+| `POST P/drafts/{draft_id}/findings/{finding_id}/dismiss` | `{reason}` bắt buộc | 409 với finding không dismiss được (INV-MODE-02) |
+| `POST P/drafts/{draft_id}/decision` | `{decision: APPROVE\|REJECT\|REQUEST_CHANGES, reason, expected_sha256, expected_delta_sha256, expected_head_seq}` | 409 nếu draft hoặc branch đã đổi |
 | `GET P/chapters`, `GET P/chapters/{number}` (mở rộng `?branch_id=`) | mặc định branch viết chính | |
 | `POST P/branches/{branch_id}/standing-approval`, `DELETE` cùng path | bật/tắt `AUTO_GATED` | `approvals.subject_type='BRANCH_POLICY'` |
 | `POST P/exports` | C10 | 403 nếu thiếu `EXPORT` |
 
-`approvals.subject_type`: dùng bộ ở `04-domain-and-data-model.md` (`DRAFT`, `CANON_DELTA`, `BRANCH_POLICY`, `STORY_BIBLE`, `STRATEGY`, `CANDIDATE`). [PROPOSAL] cần thêm `CONCEPT_SET`, `PLAN`, `BOUNDARY`, `CONFLICT` cho các use case ở bảng trên.
+`approvals.subject_type` là danh sách đóng, viết hoa, có `CHECK` ở `04-domain-and-data-model.md`: `DRAFT`, `BRANCH_POLICY`, `STORY_BIBLE`, `CONCEPT_SET`, `PLAN`, `BOUNDARY`, `STRATEGY`, `CONFLICT`, `CANDIDATE`.
 
 Lỗi giữ khuôn hiện có `{"error": {code, message, details, request_id}}` (`nie_api/main.py:101-113`): quyền 403 `RIGHTS_DENIED`, xung đột version hoặc run 409, ngân sách 409 `BUDGET_EXHAUSTED`, validate 422.
 
@@ -301,17 +318,18 @@ Bảo mật API: bind `127.0.0.1`, một người dùng, không auth. [PROPOSAL]
 
 1. Parametrize vòng viết chương trên cả hai strategy với mock provider.
 2. Mỗi dòng trong bảng 4.1: không có grant, grant hết hạn, đã revoke, `RESEARCH_EXCEPTION`; assert không có HTTP call và run đúng trạng thái.
-3. Draft có BLOCKER dưới `AUTO_GATED`: không có commit.
+3. Draft có BLOCKER dưới `AUTO_GATED`: không có commit. Cùng draft sang `HUMAN_REVIEW`, dismiss được phép rồi approve: commit ghi `approval_mode=HUMAN`. `AUTO_GATED` thiếu standing approval: draft sang `HUMAN_REVIEW`. Dismiss finding `review.unavailable`: bị từ chối.
 4. Hai request approve đồng thời cùng draft: đúng một commit.
-5. Revoke giữa lúc đang viết: step kế tiếp `BLOCKED_RIGHTS`.
+5. Revoke giữa lúc đang viết: step kế tiếp `BLOCKED_RIGHTS`, không `CANCELLED`; ghi grant mới thì run về `QUEUED`.
 6. Leakage canary (mục 4.4).
 7. Body API cũ vẫn được chấp nhận.
+8. Phân tích lại nguồn sau khi đã tạo branch continuation: context pack mới chứa assertion mới (INV-CONT-05).
 
 ## Mở/Chưa xác minh
 
 - OD-01: approval mặc định của Original (khuyến nghị `AUTO_GATED` fail closed) và Continuation (`HUMAN`).
 - OD-02: quyền đối với sách đã có trên đĩa; coi là `UNKNOWN` đến khi chủ sở hữu ghi grant.
-- OD-03: provider nào được nhận loại dữ liệu nào, kể cả bản nháp chưa công bố.
+- OD-03: provider nào được nhận loại dữ liệu nào, kể cả bản nháp chưa công bố. Gửi draft hoặc brief cần hành động đồng ý tường minh theo từng project (mục 4.1).
 - OD-04: ngân sách; phân tích một bộ truyện dài bằng model `critic` chưa được ước lượng trên dữ liệu thật.
 - OD-08: thời điểm chuyển UI sang React.
 - OD-11: benchmark đầu tiên theo profile tiên hiệp tiếng Việt; lõi phải chạy theo `genre_profile` (hiện gắn cứng, `writing/prompts.py:12,50`).

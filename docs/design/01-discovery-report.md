@@ -1,6 +1,6 @@
 # 01 — Báo cáo Discovery (Phase A)
 
-Ngày kiểm tra: 2026-12-10. NIE **không phải dự án trắng**: đã có ứng dụng FastAPI + PostgreSQL tự viết truyện và viết tiếp từ EPUB, chưa có commit nào.
+Ngày kiểm tra: 2026-12-10. NIE **không phải dự án trắng**: đã có ứng dụng FastAPI + PostgreSQL tự viết truyện và viết tiếp từ EPUB; lúc audit chưa có commit nào, cùng ngày đã có commit baseline và remote riêng tư (mục 4.1).
 Ứng dụng có 10 lỗi nghiêm trọng (D1-D10); nặng nhất là gửi nội dung sách ra LLM bên ngoài mà không có cổng quyền, và chương lỗi vẫn vào canon.
 Kiến trúc đề xuất vì vậy tiến hoá tại chỗ (`adr/ADR-013-evolve-app-in-place.md`) và sửa an toàn trước khi thêm tính năng.
 
@@ -56,7 +56,9 @@ Viết tắt đường dẫn: PACK = `Downloads\...\NIE-Evolutionary-Harness-Des
 
 ### 4.1 Repository
 
-[VERIFIED] Nhánh `main`, **0 commit**, không có remote; 136 file untracked không bị ignore; không có thư mục CI. `.gitignore` loại `.env`, `.env.*` (trừ example) và `data/*` (trừ `.gitkeep`). Rủi ro trực tiếp: toàn bộ công sức chỉ tồn tại ở một bản trên đĩa, nên P0 là commit + remote private + backup.
+[VERIFIED, lúc audit 2026-12-10] Nhánh `main`, **0 commit**, không có remote; 136 file untracked không bị ignore; không có thư mục CI. `.gitignore` loại `.env`, `.env.*` (trừ example) và `data/*` (trừ `.gitkeep`).
+
+[VERIFIED, kiểm lại sau đó cùng ngày bằng `git log`, `git status`, `git remote`, `git ls-files docs`] `main` có hai commit (`72df828` baseline, gồm cả bản nháp `docs/design/`; `7e58b25`), theo dõi `origin/main`, working tree sạch. Remote là riêng tư theo ghi nhận của bên điều phối. P0 còn lại: backup, restore drill và integration test (`15-implementation-roadmap.md`). Số dòng và số test trong báo cáo này là của lần audit, chưa đếm lại sau các commit.
 
 Quy mô: 4.935 dòng Python trong `apps/`, `packages/`, `workers/`; 2.854 dòng trong `tests/` (đếm `wc -l`).
 
@@ -299,9 +301,11 @@ Kết luận: tuỳ chọn, tắt mặc định, shadow trước (ADR-020, OD-06
 | 16 GB, không GPU | API model; bỏ Redis; không vector/graph service |
 | Trần 5 USD | Không đủ cho Evolution; tách budget, chạy off-peak |
 | Nội dung riêng tư/có bản quyền, provider ở PRC | Cổng egress mặc định từ chối là việc đầu tiên |
-| Chưa có commit | P0 trước mọi thay đổi |
+| Chưa restore drill, chưa chạy integration test | P0 trước mọi thay đổi dữ liệu (commit và remote đã xong, mục 4.1) |
 
 ## Mở/Chưa xác minh
+
+Các OD dưới đây là câu hỏi lúc Discovery; trạng thái hiện hành (đã chấp nhận theo khuyến nghị, trừ các hành động phải xác nhận riêng như grant OD-02 và consent OD-03) ở `16-open-decisions.md`.
 
 - OD-01: mặc định phê duyệt theo mode.
 - OD-02: quyền của sách đang nằm trên đĩa và đã import; coi là UNKNOWN.

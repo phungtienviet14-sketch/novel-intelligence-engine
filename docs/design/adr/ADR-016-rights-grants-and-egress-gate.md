@@ -27,12 +27,14 @@ Upload hay lời cam đoan của người dùng không phải bằng chứng s�
 
 1. `rights_grants` với `basis`, `permitted_ops` (`INGEST`, `ANALYZE`, `EXTERNAL_PROCESSING`, `DERIVATIVE_GENERATION`, `EXPORT`, `BENCHMARK_USE`), `allowed_providers`, `attestation_text`, `evidence_ref`, `territory`, `effective_from`, `expires_at`, `revoked_at`.
 2. Trạng thái dẫn xuất: `UNKNOWN`, `RESEARCH_ONLY`, `AUTHORIZED`, `REVOKED`, `EXPIRED`. Chỉ `AUTHORIZED` có `DERIVATIVE_GENERATION` mới cho sinh continuation.
-3. Lớp dữ liệu: `PUBLIC`, `OWNER_PRIVATE`, `UNPUBLISHED_DRAFT`, `LICENSED_SOURCE`, `UNVERIFIED_SOURCE`, `READER_PII`, `SECRET`. `SECRET`, `READER_PII`, `UNVERIFIED_SOURCE` không bao giờ rời máy; `LICENSED_SOURCE` chỉ khi grant `EXTERNAL_PROCESSING` nêu tên provider.
-4. Điểm kiểm: tạo continuation, enqueue run, đầu mỗi step, **egress ở gateway (quyết định cuối)**, commit, export.
+3. Lớp dữ liệu: `PUBLIC`, `OWNER_PRIVATE`, `UNPUBLISHED_DRAFT`, `LICENSED_SOURCE`, `UNVERIFIED_SOURCE`, `READER_PII`, `SECRET`. `SECRET`, `READER_PII`, `UNVERIFIED_SOURCE` không bao giờ rời máy; `LICENSED_SOURCE` chỉ khi grant `EXTERNAL_PROCESSING` nêu tên provider. Ánh xạ basis: `OWN_WORK` → `OWNER_PRIVATE`; `PUBLIC_DOMAIN` → `PUBLIC`; `LICENSE`, `WRITTEN_PERMISSION`, `RESEARCH_EXCEPTION` → `LICENSED_SOURCE`; `NONE` hoặc không có grant → `UNVERIFIED_SOURCE`.
+4. Điểm kiểm: tạo continuation, enqueue run, đầu mỗi step, **egress ở gateway (quyết định cuối)**, commit, export. Ở gateway, policy được đánh giá lại sau khi giành slot và trước mỗi lần thử.
 5. Mỗi quyết định egress ghi một `egress_events` (`ALLOW`/`DENY`, lý do, `policy_version`, `source_revision_ids`).
 6. Migration: dự án có `source_revision_id` nhận trạng thái `UNKNOWN`, bị chặn tới khi chủ dự án ghi grant.
 7. [PROPOSAL] Adapter của `DecisionProvider` (llm_json, jev) cũng phải đi qua cùng pipeline egress + budget + ledger của gateway; không có đường ra vendor thứ hai.
-8. [PROPOSAL] Quy tắc dẫn xuất, theo thứ tự: có grant bị `revoked_at` và không còn grant hiệu lực khác → `REVOKED`; mọi grant quá `expires_at` → `EXPIRED`; grant hiệu lực có `DERIVATIVE_GENERATION` và `basis != NONE` → `AUTHORIZED`; grant hiệu lực chỉ `ANALYZE` hoặc `basis = RESEARCH_EXCEPTION` → `RESEARCH_ONLY`; còn lại `UNKNOWN`. `RESEARCH_EXCEPTION` không bao giờ cho `DERIVATIVE_GENERATION`.
+8. Quy tắc suy ra trạng thái nằm ở `../13-security-rights-and-data-flow.md` mục 6.1: `AUTHORIZED` đòi `DERIVATIVE_GENERATION`, grant chỉ có `ANALYZE` là `RESEARCH_ONLY`. `RESEARCH_EXCEPTION` không bao giờ cho `DERIVATIVE_GENERATION`.
+9. Tạo project ở cả hai mode ghi grant nội dung project với provider đã công khai, sau bước đồng ý tường minh (OD-03). Grant này không bao sách import.
+10. Lời gọi thí nghiệm và đánh giá cũng qua cùng gate: mỗi database experiment/benchmark có project synthetic cho mỗi phiên bản dataset với grant thật (`BENCHMARK_USE`, `EXTERNAL_PROCESSING`); `BENCHMARK_USE` được xét tại egress.
 
 Thiết kế chi tiết, luồng dữ liệu, retention: `../13-security-rights-and-data-flow.md`.
 
@@ -41,11 +43,11 @@ Thiết kế chi tiết, luồng dữ liệu, retention: `../13-security-rights-
 1. Không có byte nguồn nào rời máy nếu không có hàng `egress_events` `ALLOW` tương ứng được ghi trước lệnh gọi.
 2. Mặc định `DENY`: thiếu `data_class`, thiếu `source_revision_ids` khi payload có nội dung nguồn, hoặc lỗi khi đánh giá policy đều là từ chối.
 3. `data_class` của request là mức nghiêm nhất trong các segment; dữ liệu dẫn xuất từ nguồn (note, bible, summary) kế thừa lớp của nguồn [PROPOSAL].
-4. Thu hồi có hiệu lực ngay ở bước kế tiếp; run chuyển `BLOCKED_RIGHTS`.
+4. Thu hồi có hiệu lực ngay ở lần thử kế tiếp; run chuyển `BLOCKED_RIGHTS`, không bao giờ `CANCELLED`. Dữ liệu có lineage tới revision không còn grant active bị loại khỏi retrieval.
 
 ## Hệ quả
 
-- Dự án continuation hiện có ngừng chạy sau P1 cho tới khi có grant.
+- Dự án hiện có (continuation lẫn original) không gọi ra ngoài được sau P1 cho tới khi có grant; P1 giao kèm CLI `nie rights grant|revoke|status` và cờ đồng ý.
 - Người dùng phải khai cơ sở quyền; hệ thống không xác minh được tính đúng của lời khai, chỉ ghi lại.
 - Một số tác phẩm sẽ chỉ dùng được ở chế độ không gửi ra ngoài (thực tế: không phân tích bằng LLM).
 
@@ -54,7 +56,8 @@ Thiết kế chi tiết, luồng dữ liệu, retention: `../13-security-rights-
 - CLI import → run không có grant: không có HTTP call (mock transport đếm 0), run `BLOCKED_RIGHTS`.
 - Provider không nằm trong `allowed_providers` bị từ chối.
 - Thu hồi giữa run; hết hạn giữa run.
-- Test tĩnh: không module nào ngoài adapter được phép import `httpx` để gọi vendor.
+- Test tĩnh: không module nào ngoài adapter được phép import `httpx`, `requests`, `urllib.request`, `http.client` hay `socket` để gọi vendor (`../03-c4-architecture.md` mục 5).
+- Ma trận egress, `RESEARCH_EXCEPTION`: có `EXTERNAL_PROCESSING` nêu provider thì phân tích được gửi; không nêu thì bị từ chối; sinh chương luôn bị từ chối.
 
 ## Điều kiện xem lại
 
@@ -68,5 +71,4 @@ Sửa APP ADR-004 (lời hứa opt-in chưa được cài đặt). Bổ sung APP
 
 - OD-02: quyền của sách đã import.
 - OD-03: provider nào được nhận lớp dữ liệu nào, kể cả `OWNER_PRIVATE`/`UNPUBLISHED_DRAFT` của dự án Original.
-- Ánh xạ `basis` → `data_class` chưa được chốt [PROPOSAL cần duyệt: `OWN_WORK` → `OWNER_PRIVATE`, `PUBLIC_DOMAIN` → `PUBLIC`, `LICENSE`/`WRITTEN_PERMISSION` → `LICENSED_SOURCE`, còn lại → `UNVERIFIED_SOURCE`]. Hệ quả: nguồn chỉ có `RESEARCH_EXCEPTION` không được gửi ra ngoài.
 - Không đưa ra kết luận pháp lý; chủ dự án tự chịu trách nhiệm về cơ sở quyền.

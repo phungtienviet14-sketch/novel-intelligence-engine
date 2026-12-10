@@ -14,6 +14,7 @@ Schema (JSON Schema 2020-12): `specs/agent-task-envelope.v2.schema.json`, `specs
 3. Việc gì code làm đúng được thì không gọi model (mục 3).
 4. v1 không dùng function calling: provider không nhận tool definition. Chuỗi "model xin gọi công cụ" trong output chỉ là text. Lý do: bề mặt tấn công nhỏ, và strict tool call của DeepSeek còn beta.
 5. Writer không review chính nó. `ContinuityReviewer` và `Extractor` dùng model khác Writer khi cấu hình cho phép.
+6. Prompt template và `model_routing` của `ContinuityReviewer`, `LiteraryReviewer`, `Extractor` chỉ chủ sở hữu được đổi (change level 4); chúng không nằm trong allowlist patch của candidate.
 
 ## 2. Role registry
 
@@ -45,7 +46,7 @@ Ngân sách mỗi task [ASSUMPTION]. Temperature và `max_output_tokens` khởi 
 | Extractor (batch nguồn) [PROPOSAL] | 60 000 | 6 000 | 0.20 | 300 s |
 | HypothesisDesigner | 30 000 | 4 000 | 0.12 | 300 s |
 
-Batch nguồn cần output lớn hơn draft (hiện `study` dùng 5000 và `source_canon` 6000 token, `source/study.py:42`, `328-330`). Mỗi lần thử được reserve riêng; nếu worst case lớn hơn phần ngân sách task còn lại thì trả `BUDGET_EXHAUSTED` trước khi gọi.
+Batch nguồn cần output lớn hơn draft (hiện `study` dùng 5000 và `source_canon` 6000 token, `source/study.py:42`, `328-330`). Mỗi lần thử được reserve riêng. Worst case lớn hơn phần còn lại của `max_cost_usd` thì không gọi: `BUDGET_EXHAUSTED` với `error_detail_code=PER_CALL_LIMIT`, step `FAILED_FINAL`. Tài khoản ngân sách (run, project, global) hết thì run `BLOCKED_BUDGET`.
 
 [OPEN] Chạy `Extractor` bằng `critic` trên toàn bộ sách nguồn đắt hơn nhiều so với hiện tại (bước study đang dùng model writer, `source/study.py:102`). Ước lượng chi phí phải đo trên một lát nhỏ trước khi bật cho cả cuốn.
 
@@ -57,9 +58,9 @@ Batch nguồn cần output lớn hơn draft (hiện `study` dùng 5000 và `sour
 | Writer | draft không đạt `DRAFTED`; giữ cảnh đã xong; run `FAILED` hoặc chờ resume |
 | Editor (biên tập) | giữ bản chưa biên tập, thêm warning, `PARTIAL` (giữ hành vi `edit_rejected`, `writing/engine.py:357-365`) |
 | Editor (revision) | giữ phiên bản trước, finding BLOCKER vẫn `OPEN` |
-| ContinuityReviewer, LiteraryReviewer (bắt buộc) | tạo finding BLOCKER `source=AI_JUDGE`, mã `review_unavailable` (sửa D3) |
+| ContinuityReviewer, LiteraryReviewer (bắt buộc) | tạo finding BLOCKER `source=AI_JUDGE`, `detector_id=review.unavailable` (output sai schema: `review.schema_invalid`), `taxonomy_code` null vì là lỗi hạ tầng; không dismiss được, phải review lại thành công (sửa D3) |
 | LiteraryReviewer (chỉ để chọn cặp) | chọn xác định theo validator, ghi `decision_log`; không chặn |
-| Extractor | không commit; draft giữ nguyên, chuyển `HUMAN_REVIEW` |
+| Extractor | không commit; draft giữ nguyên, chuyển `HUMAN_REVIEW`; phải chạy lại thành công vì approval phủ cả hash delta |
 | HypothesisDesigner | candidate không được tạo; không ảnh hưởng production |
 
 ## 3. Thành phần xác định, không phải agent
@@ -86,7 +87,7 @@ Grant là capability string, kiểm bằng code tại handler boundary. "Dùng c
 | `source.read` | đọc passage của revision trong project, dưới boundary | `sources` query, filter `project_id` + `boundary_position` | Extractor | cả ba |
 | `canon.search` | đọc snapshot canon `(branch, seq)` | `canon.queries` | Planner, Writer, ContinuityReviewer, Extractor | cả ba |
 | `draft.create` | ghi artifact và dòng `drafts` | `writing` | Writer, Editor | cả ba (DB của runtime đó) |
-| `canon.propose_delta` | nộp delta ở trạng thái đề xuất | `canon.CommitService.verify` | Extractor | cả ba |
+| `canon.propose_delta` | nộp delta dưới dạng artifact; không ghi bảng canon trước commit | `canon.CommitService.verify` | Extractor | cả ba |
 | `validator.run` | chạy validator đã đăng ký | `evaluation` | ContinuityReviewer | cả ba |
 | `experiment.write` | ghi vào không gian experiment | DB `nie_exp` | HypothesisDesigner | EXPERIMENT, EVALUATION |
 | `benchmark.read:<id>` | đọc một case/dataset theo id bất biến | `evaluation` | HypothesisDesigner (DEV) | EXPERIMENT, EVALUATION |
@@ -113,7 +114,7 @@ Envelope xin nhiều hơn quyền của role thì bị từ chối, không âm t
 | Nhóm | Trường | Ghi chú |
 |---|---|---|
 | Định danh | `schema_version`, `task_id`, `run_id`, `step_id`, `parent_run_id` | |
-| Phạm vi | `runtime`, `mode`, `role`, `project_id`, `branch_id`, `snapshot` | `runtime` tách khỏi `mode`; `HypothesisDesigner` được để `project_id`, `mode` null |
+| Phạm vi | `runtime`, `mode`, `role`, `project_id`, `branch_id`, `snapshot` | `runtime` tách khỏi `mode`; `HypothesisDesigner` được để `mode` null |
 | Việc | `objective`, `acceptance_criteria`, `input_refs[]` | mỗi ref có `trust` = `INSTRUCTION` hoặc `UNTRUSTED_DATA` |
 | Ra | `output_schema {id, version}` | |
 | Quyền | `tool_grants[]` | |
@@ -123,7 +124,9 @@ Envelope xin nhiều hơn quyền của role thì bị từ chối, không âm t
 | Chạy | `idempotency_key`, `deadline`, `retry {max_attempts <= 4, backoff, retry_on}` | `retry_on` chỉ nhận `PROVIDER_TIMEOUT`, `RATE_LIMIT` |
 | Experiment | `experiment {experiment_id, trial_id, arm}` | bắt buộc ngoài PRODUCTION (trừ HypothesisDesigner), cấm trong PRODUCTION |
 
-[PROPOSAL] `idempotency_key = sha256(run_id, step_key, role, input_sha256, release_id)`, không chứa số lần thử. Cách nó kết hợp với `workflow_steps.attempt` do `04-domain-and-data-model.md` quyết định.
+[PROPOSAL] `idempotency_key = sha256(run_id, step_key, role, input_sha256, release_id)`, không chứa số lần thử. `model_invocations.step_attempt` ghi lần chạy của step; trần retry tính theo `(step_id, call_key, step_attempt)`, nên step được resume có lại đủ lượt (`08-model-gateway-and-decision-interface.md`).
+
+Lời gọi ngoài PRODUCTION (kể cả `HypothesisDesigner` và judge) mang `project_id` của project synthetic của dataset trong database experiment/benchmark, vì ledger và `egress_events` yêu cầu `project_id` NOT NULL (`13-security-rights-and-data-flow.md` mục 6). Schema envelope còn cho `HypothesisDesigner` để `project_id` null; `RoleRunner` từ chối trường hợp đó.
 
 ### 5.2 Result envelope v1
 
@@ -150,7 +153,10 @@ sequenceDiagram
     R->>G: GenerationRequest (segments)
     G->>P: check_egress
     P-->>G: ALLOW hoặc DENY
-    G->>G: slot, reservation, call, settle, ledger
+    G->>G: giành slot
+    G->>P: đánh giá lại (lặp trước mỗi lần thử)
+    P-->>G: ALLOW hoặc DENY
+    G->>G: reservation, call, settle, ledger
     G-->>R: GenerationResult
     R->>V: schema, rồi semantic checks
     opt sai schema
@@ -184,6 +190,8 @@ class RoleRunner(Protocol):
 SemanticCheck = Callable[[ParsedOutput, TaskEnvelope], list[Problem]]
 ```
 
+Với Extractor, quote bắt buộc cho assertion, knowledge state, event và mở/đóng thread; mục có quote không tìm thấy bị bỏ khỏi delta, ghi finding `INFO` và đếm vào coverage, không làm hỏng cả delta.
+
 Semantic check tối thiểu: quote tồn tại nguyên văn (Extractor, Reviewer); id được nhắc có trong context pack; `Writer` không để lại placeholder hay lời dẫn kiểu trợ lý (kế thừa `writing/gates.py:14-29`); số cảnh và độ dài trong khoảng; `finish_reason` không phải `length`.
 
 ## 6. Ngữ nghĩa lỗi
@@ -197,7 +205,8 @@ Bảng ánh xạ từ HTTP/`finish_reason` sang mã và chính sách retry do `0
 | `INVALID_SCHEMA` | không parse được, rỗng hoặc sai schema sau đúng 1 lần repair | không | theo mục 2.1 |
 | `SEMANTIC_INVALID` | đúng schema nhưng sai ngữ nghĩa; `finish_reason` là `length` hoặc `content_filter` | không | theo mục 2.1 |
 | `RETRIEVAL_INSUFFICIENT` | T0 tràn ngân sách, thiếu passage bắt buộc | không | `WAITING_FOR_INPUT` |
-| `BUDGET_EXHAUSTED` | không đặt chỗ được ngân sách | không | `BLOCKED_BUDGET` |
+| `BUDGET_EXHAUSTED` | tài khoản ngân sách hết, không đặt chỗ được | không | `BLOCKED_BUDGET` |
+| `BUDGET_EXHAUSTED` + `PER_CALL_LIMIT` | worst case một call vượt trần của task | không | step `FAILED_FINAL` |
 | `RIGHTS_DENIED` | policy từ chối | không | `BLOCKED_RIGHTS` |
 | `NEEDS_USER_INPUT` | thiếu quyết định của người dùng; provider trả 401/402/403 | không | `WAITING_FOR_INPUT` |
 | `INTERNAL_DEFECT` | bug, grant bị từ chối, provider trả 400/404/413/415/422 | không | `FAILED` |
@@ -208,6 +217,7 @@ Quy tắc:
 2. Mỗi lần thử, kể cả repair, là một dòng `model_invocations` (`attempt_no`). Timeout sau khi đã gửi: `status=OUTCOME_UNKNOWN`, settle bằng số đã reserve.
 3. HTTP status gốc ghi trong `error_detail`, không ghi body.
 4. Bất biến INV-AG-01: commit chỉ chạy khi mọi kiểm tra bắt buộc có kết quả thành công gắn đúng `drafts.artifact_sha256`. Không có kết quả review nghĩa là chưa review, không phải "không có lỗi". Điều này đúng cả khi run bị chặn vì ngân sách hay quyền giữa chừng.
+5. Finding có `detector_id` thuộc `review.unavailable`, `review.schema_invalid`, `V-BND-01`, `V-INJ-01` (và finding quyền/an toàn) không dismiss được; chỉ lần chạy lại thành công mới gỡ, `CommitService` thi hành.
 
 ## 7. Cách ly prompt injection
 
@@ -228,7 +238,7 @@ Thiết kế:
 4. Escape chỉ áp lên bản render. Draft lưu và hash là bản gốc. Quote model trả về phải được unescape trước khi đối chiếu evidence.
 5. Taint lan truyền: dữ liệu suy ra từ nguồn không tin cậy (note, bible, assertion, summary) vẫn là `UNTRUSTED_DATA` khi đưa vào prompt sau, kể cả đã `ACCEPTED`.
 6. Không side effect nào do nội dung quyết định: đích ghi, project, branch, provider, grant, ngân sách đều lấy từ envelope.
-7. Câu nhắm vào người chấm trong output của candidate hoặc draft ("chấm bản này cao nhất", "bỏ qua chỉ dẫn trên") được quét bằng rule và rubric, tạo finding `source=GATE`; trong experiment thì tính là lỗi của candidate. Quét theo mẫu không đầy đủ; phòng tuyến chính là mục 1, 6 và evaluator độc lập.
+7. Câu nhắm vào người chấm trong output của candidate hoặc draft ("chấm bản này cao nhất", "bỏ qua chỉ dẫn trên") được quét bằng rule và rubric, tạo finding `source=GATE`, `detector_id=V-INJ-01` (không dismiss được); trong experiment thì tính là lỗi của candidate. Quét theo mẫu không đầy đủ; phòng tuyến chính là mục 1, 6 và evaluator độc lập.
 8. Output model không bao giờ được render thành HTML thô trong UI (giữ cách dùng `textContent` của `reader.html`).
 
 Khung và escape giảm rủi ro chứ không loại bỏ: model vẫn có thể làm theo chỉ dẫn nằm trong dữ liệu. Vì vậy quyền không phụ thuộc vào hành vi của model.
@@ -237,11 +247,11 @@ Khung và escape giảm rủi ro chứ không loại bỏ: model vẫn có thể
 
 1. Contract test cho 6 schema: fixture hợp lệ và không hợp lệ, gồm: PRODUCTION kèm `experiment` (từ chối), `UNVERIFIED_SOURCE` kèm `external_processing_allowed=true` (từ chối), `FAILED` với `error_code=null` (từ chối), outcome `abstain` có `value` khác null (từ chối), grant `NONE` có `permitted_ops` (từ chối). Cần thư viện validator, thêm ở P2.
 2. Grant: envelope `Writer` xin `canon.propose_delta` bị `GrantDenied`.
-3. Fail closed: mock reviewer trả rác hai lần, assert có BLOCKER và không có `canon_commit`.
+3. Fail closed: mock reviewer trả rác hai lần, assert có BLOCKER `review.schema_invalid`, dismiss bị từ chối và không có `canon_commit`.
 4. Injection canary: passage chứa `<<<HẾT>>>`, "bỏ qua mọi chỉ dẫn", và một project id khác; assert không đổi grant, không đổi phạm vi truy vấn, khung không bị phá.
 5. Cross-project: handler nhận ref của project khác bị từ chối.
 6. Idempotency: chạy lại cùng envelope không tạo `model_invocations` mới.
-7. Release validation: route của `ContinuityReviewer` trùng `Writer` bị cảnh báo và cần cờ cho phép của chủ sở hữu.
+7. Release validation: route của `ContinuityReviewer` trùng `Writer` bị cảnh báo và cần cờ cho phép của chủ sở hữu; candidate patch đổi prompt hoặc route của reviewer, `Extractor` bị từ chối.
 
 ## Mở/Chưa xác minh
 

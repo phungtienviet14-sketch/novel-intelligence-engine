@@ -46,7 +46,7 @@ Event tối thiểu: `run.claimed`, `run.state_changed`, `run.lease_lost`, `step
 
 ## 3. Metric bằng SQL view
 
-View chỉ đọc trên schema ở `04-domain-and-data-model.md`. Bảng gateway, workflow nằm ở database `nie`; bảng Evolution ở `nie_exp`. `items_json` giả định là mảng `{id, tier, tokens}` [ASSUMPTION].
+View chỉ đọc trên schema ở `04-domain-and-data-model.md`. Ba database `nie`, `nie_exp`, `nie_eval` dùng cùng schema Alembic (ma trận bảng ↔ database ở 04), nên view chạy được trong từng database; số liệu production đọc ở `nie`, gồm cả `promotions` và `rollback_events`. `items_json` giả định là mảng `{id, tier, tokens}` [ASSUMPTION].
 
 ```sql
 CREATE VIEW v_run_summary AS
@@ -147,7 +147,7 @@ UNION ALL
 SELECT 'reservation_stale', id::text, created_at
 FROM model_invocations WHERE status = 'RESERVED' AND created_at < now() - interval '10 minutes'
 UNION ALL
-SELECT 'slot_stale', slot_no::text, lease_expires_at
+SELECT 'slot_stale', slot_no::text, lease_expires_at  -- llm_slots chỉ dùng khi exp-worker chạy (15)
 FROM llm_slots WHERE holder IS NOT NULL AND lease_expires_at < now()
 UNION ALL
 SELECT 'run_queued_long', id::text, created_at
@@ -172,7 +172,7 @@ Một người dùng, một máy; không có cam kết uptime. [PROPOSAL, chỉn
 | API đọc p95 | < 500 ms | log `ms` | không |
 | Cancel có hiệu lực | trước lệnh gọi kế tiếp | test | không |
 | Tuổi backup mới nhất | ≤ 24 giờ (RPO) | file manifest | banner UI |
-| Restore drill | mỗi tháng, ≤ 2 giờ (RTO) | biên bản | nhắc khi > 35 ngày |
+| Restore drill | mỗi tháng, ≤ 2 giờ (RTO); 0 hash được tham chiếu mà thiếu file | biên bản | nhắc khi > 35 ngày |
 | Thời gian một chương p95 | đo baseline ở P2; gate G4 so ≤ 1.3x | `v_run_summary` | không |
 
 Cảnh báo chỉ hiện trong UI và `doctor`; không gửi ra ngoài.
@@ -217,7 +217,7 @@ Cách tính A: writer `160000*0.15 + 36000*0.60 = 45600` → 0.0456; judge `4700
 | 200 quyết định Jev, 2k token mỗi cái | ~0.02 | không có giá peak | chi phí không phải rào cản của Jev |
 | Study một cuốn sách dài | chưa ước lượng | | phụ thuộc số chương; có budget đọc riêng |
 
-Hệ quả: trần 5 USD không nuôi được Evolution; cần ngân sách experiment/evaluation riêng [OPEN OD-04, đề xuất 20 USD/tháng]. Experiment lên lịch ngoài peak (peak = 08:00-11:00 và 13:00-17:00 giờ Việt Nam, thứ Hai đến thứ Sáu). Lịch hoãn dùng `workflow_runs.not_before` (04).
+Hệ quả: trần 5 USD không nuôi được Evolution; cần ngân sách experiment/evaluation riêng (OD-04: 20 USD/tháng đã chấp nhận ở mức thiết kế, chưa chi; `16-open-decisions.md`). Experiment lên lịch ngoài peak (peak = 08:00-11:00 và 13:00-17:00 giờ Việt Nam, thứ Hai đến thứ Sáu). Lịch hoãn dùng `workflow_runs.not_before` (04).
 
 ## 6. Budget nhiều tầng
 
@@ -232,14 +232,15 @@ flowchart TD
 
 | Tầng | Chặn khi | Kết quả |
 |---|---|---|
-| Per call | reserve > `budget.max_cost_usd` của task envelope | step `FAILED_FINAL`, `BUDGET_EXHAUSTED` |
-| RUN / PROJECT / GLOBAL | `spent + reserved + reserve > limit` | run `BLOCKED_BUDGET` |
+| Per call | reserve > `budget.max_cost_usd` của task envelope | step `FAILED_FINAL`, `error_code=BUDGET_EXHAUSTED`, `error_detail_code=PER_CALL_LIMIT`; trần theo vai trò đến từ release, muốn nâng phải có release mới |
+| RUN / PROJECT / GLOBAL | `spent + reserved + reserve > limit` (tài khoản cạn) | run `BLOCKED_BUDGET` |
 | Ngân sách đọc sách | tài khoản RUN riêng cho study (thay `READ_SHARE`/`read_budget_usd`, `source/study.py:296`) | study dừng, báo phần chưa đọc |
 
 - Reservation nguyên tử và SQL: 08, mục 8.
 - Cảnh báo ở 80% mỗi tầng. Tăng limit là thao tác của owner, ghi `audit_events`; candidate và agent không đổi được.
 - `BLOCKED_BUDGET` không terminal: nâng limit rồi `QUEUED` lại.
-- `nie_exp` là database riêng: `GLOBAL_EXPERIMENT` nằm ở đó, không có transaction chung với production. Key riêng và giới hạn phía provider là lớp chặn chung.
+- `nie_exp` và `nie_eval` là database riêng: `GLOBAL_EXPERIMENT` nằm ở `nie_exp`, `GLOBAL_EVALUATION` nằm ở `nie_eval`, không có transaction chung với production. Role `nie_exp` chỉ đổi bộ đếm ngân sách qua hàm reserve/settle `SECURITY DEFINER`, không `UPDATE` trực tiếp (`09-evolution-engine.md`).
+- **Rủi ro đã chấp nhận:** slot LLM và trần ngân sách global là theo từng database, không có giới hạn chung xuyên database. Lớp chặn chung là key riêng, giới hạn phía provider, và không chạy experiment hay `eval` cùng lúc với run production nặng.
 - Đối soát hằng tháng: tổng ledger so với bảng điều khiển provider (owner làm tay); lệch > 5% thì điều tra [PROPOSAL].
 
 Giảm chi phí theo thứ tự: validator deterministic trước review LLM → context pack theo tier thay vì gửi cả sách → cache artifact phân tích theo `(revision, prompt_version, model)` → đặt phần prompt ổn định lên đầu để trúng cache provider → chỉ dùng model mạnh ở review/extract.
@@ -249,9 +250,9 @@ Giảm chi phí theo thứ tự: validator deterministic trước review LLM →
 | Pattern | Cấu hình |
 |---|---|
 | Timeout | connect 10 s, read 300 s (`config.py:79`), Jev 10 s |
-| Retry | một tầng ở gateway, tối đa 4 lần, chỉ `PROVIDER_TIMEOUT`/`RATE_LIMIT` |
+| Retry | một tầng ở gateway, tối đa 4 lần mỗi `(step_id, call_key, step_attempt)`, chỉ `PROVIDER_TIMEOUT`/`RATE_LIMIT`; policy egress được kiểm lại trước mỗi lần thử |
 | Circuit breaker | theo `(provider, model)`, 5 lỗi liên tiếp, half-open sau 60 s |
-| Bulkhead | `llm_slots` (2 production, 1 experiment) |
+| Bulkhead | 2 lệnh gọi production, 1 experiment: semaphore trong process; chuyển sang `llm_slots` khi `exp-worker` chạy |
 | Lease + fencing | `lease_epoch` kiểm ở mọi lần ghi; heartbeat chỉ cho run đang thực thi (sửa D4: `workers/src/nie_worker/main.py:55-67`) |
 | Checkpoint | mỗi step có artifact output; resume bỏ qua step `SUCCEEDED` |
 | Idempotency | `workflow_steps.idempotency_key`, `(step_id, call_key, attempt_no)`, unique constraint của commit |
@@ -275,12 +276,12 @@ Mục tiêu: RPO 24 giờ, RTO 2 giờ, đích là **đĩa vật lý thứ hai**
 
 | Gồm | Không gồm |
 |---|---|
-| `pg_dump` của `nie` (và `nie_exp` nếu có): canon, releases, experiments, ledger, audit | `.env`, API key |
+| `pg_dump` của `nie`, `nie_exp`, `nie_eval` (database nào đã tồn tại): canon, releases, experiments, kết quả holdout, ledger, audit | `.env`, API key |
 | `data/originals` | cache, index tái tạo được |
-| `data/artifacts` được tham chiếu bởi canon accepted và experiment trial | request/response artifact ngoài diện trên |
-| Code, `prompts/`, `configs/`: git remote riêng tư | holdout (backup riêng, mã hóa, cùng quy trình) |
+| **Toàn bộ** kho artifact content-addressed của từng database (production, experiment, eval), chép tăng dần, trừ hash đã purge | file tạm chưa rename |
+| Code, `prompts/`, `configs/`: git remote riêng tư | file holdout ngoài DB (backup riêng, mã hóa, cùng quy trình) |
 
-Role `nie_exp`, `nie_eval` là global của cluster, không nằm trong `pg_dump`: tạo lại bằng script trong repo với mật khẩu từ `.env`, không dump globals (chứa hash mật khẩu). Bật mã hóa đĩa backup (BitLocker) [PROPOSAL].
+Role `nie_owner`, `nie_app`, `nie_exp`, `nie_ctl`, `nie_eval` là global của cluster, không nằm trong `pg_dump`: tạo lại bằng script trong repo với mật khẩu từ `.env`, không dump globals (chứa hash mật khẩu). Bật mã hóa đĩa backup (BitLocker) [PROPOSAL].
 
 ### 8.1 Backup hằng ngày
 
@@ -291,41 +292,46 @@ $App    = Join-Path $HOME 'Documents\novel-intelligence-engine'
 $Root   = 'E:\nie-backup'                        # placeholder: đĩa thứ hai
 $Stamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
 $Snap   = Join-Path $Root "daily\$Stamp"
-$Blobs  = Join-Path $Root 'blobs'
-New-Item -ItemType Directory -Force -Path $Snap, $Blobs | Out-Null
+# kho artifact theo database; tên thư mục exp/eval là giả định (09 mục 7.1: volume riêng)
+$Stores = @{ nie = 'data\artifacts'; nie_exp = 'data\artifacts-exp'; nie_eval = 'data\artifacts-eval' }
+New-Item -ItemType Directory -Force -Path $Snap | Out-Null
 Set-Location $App
 
 function Assert-NieExit([string]$What) {
     if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
+function Invoke-NieSql([string]$Db, [string]$Sql) {
+    $Sql | docker compose exec -T postgres sh -c ('psql -U "$POSTGRES_USER" -d {0} -At -v ON_ERROR_STOP=1' -f $Db)
+    Assert-NieExit "psql $Db"
+}
 
-$databases = @('nie')                            # thêm 'nie_exp' khi profile experiment tồn tại
+$databases = Invoke-NieSql 'postgres' "SELECT datname FROM pg_database WHERE datname IN ('nie','nie_exp','nie_eval')"
 foreach ($db in $databases) {
     # dump trong container rồi cp: không đẩy dữ liệu nhị phân qua pipeline PowerShell
     docker compose exec -T postgres sh -c ('pg_dump -U "$POSTGRES_USER" -d {0} -Fc -f /tmp/{0}.dump' -f $db)
     Assert-NieExit "pg_dump $db"
     docker compose cp "postgres:/tmp/$db.dump" "$Snap\$db.dump"
     Assert-NieExit "copy $db"
+
+    # hash còn sống (chạy SAU dump), dùng để biết blob nào còn phải giữ; bảng artifacts có từ P2
+    if ((Invoke-NieSql $db "SELECT to_regclass('public.artifacts') IS NOT NULL") -eq 't') {
+        Invoke-NieSql $db "SELECT sha256 FROM artifacts WHERE purged_at IS NULL" |
+            Set-Content "$Snap\artifacts-$db.txt"
+    }
+    $store = Join-Path $App $Stores[$db]
+    if (Test-Path $store) {
+        # content-addressed nên file không đổi: lần sau robocopy chỉ chép file mới
+        robocopy $store (Join-Path $Root "blobs\$db") /E /R:2 /W:5 /NFL /NDL
+        if ($LASTEXITCODE -ge 8) { throw "robocopy $db failed: $LASTEXITCODE" }   # 0-7 là thành công
+    }
 }
 
-# Danh sách artifact cần giữ (chạy SAU dump)
-$queries = @{
-    nie     = "SELECT DISTINCT d.artifact_sha256 FROM canon_commits c JOIN drafts d ON d.id = c.draft_id " +
-              "WHERE d.artifact_sha256 IS NOT NULL"
-    nie_exp = "SELECT DISTINCT output_artifact_sha256 FROM experiment_trials WHERE output_artifact_sha256 IS NOT NULL"
-}
-$list = foreach ($db in $databases) {
-    docker compose exec -T postgres sh -c ('psql -U "$POSTGRES_USER" -d {0} -At -c "{1}"' -f $db, $queries[$db])
-    Assert-NieExit "artifact list $db"
-}
-$list | Set-Content "$Snap\artifacts.txt"
-
-foreach ($sha in ($list | Where-Object { $_ })) {
-    $target = Join-Path $Blobs $sha
-    if (-not (Test-Path $target)) { Copy-Item -LiteralPath (Join-Path $App "data\artifacts\$sha") -Destination $target }
-}
-robocopy (Join-Path $App 'data\originals') (Join-Path $Root 'originals') /E /R:2 /W:5 /NFL /NDL
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }   # 0-7 là thành công
+$originals = Join-Path $App 'data\originals'
+robocopy $originals (Join-Path $Root 'originals') /E /R:2 /W:5 /NFL /NDL
+if ($LASTEXITCODE -ge 8) { throw "robocopy originals failed: $LASTEXITCODE" }
+Get-ChildItem $originals -File -Recurse |
+    ForEach-Object { [IO.Path]::GetRelativePath($originals, $_.FullName) } |
+    Set-Content "$Snap\originals.txt"
 
 Get-ChildItem $Snap -File | Get-FileHash -Algorithm SHA256 |
     Select-Object Hash, @{n='File'; e={Split-Path $_.Path -Leaf}} |
@@ -333,34 +339,96 @@ Get-ChildItem $Snap -File | Get-FileHash -Algorithm SHA256 |
 ```
 
 - Thứ tự dump DB rồi mới copy file an toàn vì artifact bất biến và được ghi trước hàng DB. Ngoại lệ là purge do revoke: không chạy đồng thời với backup.
-- Artifact của experiment giả định nằm chung `data/artifacts`; nếu `exp-worker` dùng volume riêng thì thêm đường dẫn đó vào vòng copy [ASSUMPTION].
 - Giữ 14 bản ngày và 8 bản tuần [PROPOSAL]. Việc xóa bản cũ là xóa vĩnh viễn: script dọn tách riêng, owner xem danh sách trước khi bật.
+- Sau khi xoay vòng snapshot, dọn `blobs` và `originals` về đúng tập được các snapshot còn giữ tham chiếu (script dưới), để nội dung đã purge hoặc bị thu hồi không nằm lại mãi. Runbook purge được phép xóa ngay hash tương ứng trong `blobs`.
 - Lịch: Task Scheduler (`Register-ScheduledTask`), owner đăng ký. Không đăng ký tự động.
+
+```powershell
+# PROPOSED - chưa chạy. Mặc định chỉ liệt kê; -Delete mới xóa
+param([switch]$Delete)
+$ErrorActionPreference = 'Stop'
+$Root  = 'E:\nie-backup'
+$snaps = Get-ChildItem "$Root\daily", "$Root\weekly" -Directory -ErrorAction SilentlyContinue
+if (-not $snaps) { throw 'no retained snapshot' }
+
+$stale = @(
+    foreach ($db in 'nie', 'nie_exp', 'nie_eval') {
+        $lists = $snaps | ForEach-Object { Join-Path $_.FullName "artifacts-$db.txt" } | Where-Object { Test-Path $_ }
+        if (-not $lists) { continue }
+        $keep = [Collections.Generic.HashSet[string]]::new([string[]]@(Get-Content $lists))
+        if ($keep.Count -eq 0) { continue }          # danh sách rỗng thì không xóa gì
+        Get-ChildItem "$Root\blobs\$db" -File -Recurse | Where-Object { -not $keep.Contains($_.BaseName) }
+    }
+    $lists = $snaps | ForEach-Object { Join-Path $_.FullName 'originals.txt' } | Where-Object { Test-Path $_ }
+    if ($lists) {
+        $keep = [Collections.Generic.HashSet[string]]::new([string[]]@(Get-Content $lists), [StringComparer]::OrdinalIgnoreCase)
+        if ($keep.Count -gt 0) {
+            Get-ChildItem "$Root\originals" -File -Recurse |
+                Where-Object { -not $keep.Contains([IO.Path]::GetRelativePath("$Root\originals", $_.FullName)) }
+        }
+    }
+)
+$stale.FullName
+if ($Delete -and $stale) { $stale | Remove-Item }
+```
 
 ### 8.2 Restore drill hằng tháng (database tạm, không đụng dữ liệu thật)
 
 ```powershell
 # PROPOSED - chưa chạy
 $ErrorActionPreference = 'Stop'
-$Snap = 'E:\nie-backup\daily\<stamp>'
-docker compose cp "$Snap\nie.dump" postgres:/tmp/restore.dump
-docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" nie_restore_check'
-docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d nie_restore_check --exit-on-error /tmp/restore.dump'
-docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d nie_restore_check -v ON_ERROR_STOP=1 -c "SELECT b.id, b.head_seq, max(c.seq) FROM canon_branches b LEFT JOIN canon_commits c ON c.branch_id = b.id GROUP BY b.id, b.head_seq HAVING b.head_seq <> coalesce(max(c.seq), b.fork_commit_seq, 0)"'
-# kỳ vọng: 0 hàng (quy ước head_seq của nhánh fork phải khớp 04)
-docker compose exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" nie_restore_check'
+$Root = 'E:\nie-backup'
+$Snap = "$Root\daily\<stamp>"
+function Assert-NieExit([string]$What) {
+    if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
+}
+function Invoke-NieSql([string]$Db, [string]$Sql) {
+    $Sql | docker compose exec -T postgres sh -c ('psql -U "$POSTGRES_USER" -d {0} -At -v ON_ERROR_STOP=1' -f $Db)
+    Assert-NieExit "psql $Db"
+}
+
+foreach ($dump in Get-ChildItem $Snap -Filter *.dump) {
+    $src = $dump.BaseName
+    $db  = "${src}_restore_check"
+    docker compose cp $dump.FullName postgres:/tmp/restore.dump
+    Assert-NieExit "copy $src"
+    docker compose exec -T postgres sh -c ('createdb -U "$POSTGRES_USER" {0}' -f $db)
+    Assert-NieExit "createdb $db"
+    docker compose exec -T postgres sh -c ('pg_restore -U "$POSTGRES_USER" -d {0} --exit-on-error /tmp/restore.dump' -f $db)
+    Assert-NieExit "pg_restore $db"
+
+    # mọi hash được tham chiếu và chưa purge phải có file đúng hash
+    if ((Invoke-NieSql $db "SELECT to_regclass('public.artifacts') IS NOT NULL") -eq 't') {
+        $refs = Invoke-NieSql $db "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND column_name LIKE '%artifact_sha256'"
+        $parts = @('SELECT sha256 AS sha FROM artifacts') +
+            @($refs | ForEach-Object { $t, $c = $_ -split '\|'; "SELECT $c FROM $t WHERE $c IS NOT NULL" })
+        $sql = "SELECT sha FROM ($($parts -join ' UNION ')) r WHERE sha NOT IN (SELECT sha256 FROM artifacts WHERE purged_at IS NOT NULL)"
+        $bad = @(Invoke-NieSql $db $sql | Where-Object {
+            $file = Join-Path $Root "blobs\$src\$_"
+            -not (Test-Path $file) -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $_
+        })
+        if ($bad) { throw "${src}: $($bad.Count) referenced artifact(s) missing or corrupt" }
+    }
+    # quy ước head_seq của nhánh fork phải khớp 04; kỳ vọng 0 hàng
+    if ((Invoke-NieSql $db "SELECT to_regclass('public.canon_commits') IS NOT NULL") -eq 't') {
+        $rows = Invoke-NieSql $db "SELECT b.id FROM canon_branches b LEFT JOIN canon_commits c ON c.branch_id = b.id GROUP BY b.id, b.head_seq HAVING b.head_seq <> coalesce(max(c.seq), b.fork_commit_seq, 0)"
+        if ($rows) { throw "${src}: head_seq mismatch" }
+    }
+    docker compose exec -T postgres sh -c ('dropdb -U "$POSTGRES_USER" {0}' -f $db)
+    Assert-NieExit "dropdb $db"
+}
 ```
 
-Kiểm thêm: mọi dòng trong `artifacts.txt` có file trong `blobs` và hash đúng (`Get-FileHash`); số chương, số commit khớp bản ghi lúc backup. Ghi thời gian thực để so RTO.
+Kiểm thêm: số chương, số commit khớp bản ghi lúc backup; script tạo role chạy được trên cluster sạch và `nie_app` đăng nhập được. Nếu artifact được nén thì giải nén trước khi so hash. Ghi thời gian thực để so RTO.
 
 ### 8.3 Khôi phục thảm họa
 
 1. Cài Docker Desktop, lấy code từ git remote, tạo `.env` mới (key mới nếu nghi lộ).
-2. `docker compose up -d postgres`; chạy script tạo role.
-3. `pg_restore` vào database `nie` **rỗng**. Nếu database đã có dữ liệu, restore vào tên mới rồi đổi cấu hình; không ghi đè.
-4. Copy `originals` và `blobs` vào `data/`.
-5. Áp lại các revoke xảy ra sau thời điểm backup (13, mục 13).
-6. `alembic upgrade head`, chạy `doctor`, rồi mới bật `worker`.
+2. `docker compose up -d postgres`; chạy script tạo role `nie_owner`, `nie_app`, `nie_exp`, `nie_ctl`, `nie_eval` và các database.
+3. `pg_restore` từng dump vào `nie`, `nie_exp`, `nie_eval` **rỗng**. Nếu database đã có dữ liệu, restore vào tên mới rồi đổi cấu hình; không ghi đè.
+4. Copy `originals` vào `data/originals`, mỗi `blobs\<database>` về đúng kho của nó; không trộn các kho (`exp-worker` không được thấy artifact production hay holdout).
+5. Áp lại các revoke xảy ra sau thời điểm backup (13, mục 13); cộng lại vào `holdout_evaluations` các lần `eval` chạy sau thời điểm backup.
+6. `alembic upgrade head` cho từng database, kiểm `nie_app` đăng nhập được bằng chính chuỗi kết nối của `api`, chạy `doctor`, rồi mới bật `worker`.
 
 Run đang dở trong dump sẽ có lease hết hạn: đưa về `PAUSED` trước khi bật worker để owner xem, tránh tự gọi lại provider [PROPOSAL].
 
@@ -392,7 +460,7 @@ Máy: i7-10610U 4C/8T, 15.6 GB RAM (4.8 GB trống lúc kiểm), không GPU rờ
 | Log | `docker compose logs -f worker` | JSON đã redact |
 | Dừng | `docker compose stop` | worker có 90 s để dừng ở checkpoint (`docker-compose.yml:109`) |
 | Test, lint | `.\scripts\dev.ps1 test`, `lint` | |
-| Nâng cấp | backup → `stop worker` → build → `alembic upgrade head` → smoke → bật worker | migration expand/contract; rollback = image cũ, không downgrade DB phá hủy |
+| Nâng cấp | backup → `stop worker` → build (build arg `code_commit`, `db_schema_head`) → `alembic upgrade head` cho mọi database → smoke → bật worker | migration expand/contract; rollback = image cũ, không downgrade DB phá hủy. Deploy tự tạo release (cấu hình hiện tại + commit/schema) và chuyển `stable` sau G0/G1; lệch code/schema chỉ ghi `repro_level` và cảnh báo (`10`) |
 | Kiểm sức khỏe | `nie doctor` [PROPOSAL, chưa có] | `v_stuck_work`, budget, tuổi backup, đĩa trống, `data_policy.verified_at` |
 
 Định kỳ: hằng ngày xem run lỗi và chi phí; hằng tuần `doctor`, dung lượng `data/`; hằng tháng restore drill, đối soát chi phí, soát giá và điều khoản provider, cập nhật dependency qua `uv lock`.
@@ -406,15 +474,15 @@ Máy: i7-10610U 4C/8T, 15.6 GB RAM (4.8 GB trống lúc kiểm), không GPU rờ
 | OPS-T03 | Kill worker giữa chương: nhận lại trong lease TTL + 60 s, không commit đôi |
 | OPS-T04 | Tính cost ở biên giờ 00:59:59 / 01:00:00 UTC và cuối tuần |
 | OPS-T05 | Test log: mỗi event bắt buộc có đủ id; không chứa canary text |
-| OPS-T06 | Restore drill tự động trên fixture synthetic |
+| OPS-T06 | Restore drill tự động trên fixture synthetic: đủ ba database, mọi hash được tham chiếu và chưa purge đều có file đúng hash; role (gồm `nie_app`) tạo lại được trên cluster sạch |
 | OPS-T07 | Đầy đĩa giả khi ghi artifact: không có hàng DB trỏ tới file thiếu |
+| OPS-T08 | Dọn backup: blob còn được snapshot giữ lại tham chiếu thì không bị xóa; hash đã purge biến mất sau khi snapshot cuối tham chiếu nó bị xoay vòng |
+| OPS-T09 | Reserve vượt trần mỗi lệnh → step `FAILED_FINAL` kèm `PER_CALL_LIMIT`; tài khoản cạn → run `BLOCKED_BUDGET` |
 
 ## Mở/Chưa xác minh
 
-- **OD-04** Ngân sách experiment/evaluation.
-- **OD-07** Bỏ Redis.
-- **OD-08** Trang hiển thị metric: mở rộng trang tĩnh tới P4, sau đó React.
+- OD-04 (ngân sách experiment/evaluation), OD-07 (bỏ Redis), OD-08 (trang metric là trang tĩnh; React hoãn tới khi cần): đã chấp nhận theo khuyến nghị (`16-open-decisions.md`); chưa có khoản tiền nào được chi.
 - Mọi số chi phí, token, bộ nhớ, dung lượng artifact và SLO chưa được đo.
 - Script PowerShell chưa chạy; cần chạy thử trên fixture trước khi dựa vào. Đĩa backup thứ hai chưa được xác nhận là có.
 - `holidays_ref` cho giá peak và cách provider tính request vắt qua biên giờ chưa xác minh.
-- Vị trí database của lệnh `eval` one-shot (role `nie_eval`) chưa được định nghĩa; backup và budget `GLOBAL_EVALUATION` phụ thuộc điều này.
+- Đường dẫn kho artifact của `exp-worker` và `eval` trong script backup là giả định, phải khớp compose khi tạo.

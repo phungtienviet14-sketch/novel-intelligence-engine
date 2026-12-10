@@ -26,7 +26,7 @@ Ngưỡng, abstain và hành động là code của NIE.
 1. `TypedDecision` theo schema typed-decision v2: typing có điều kiện theo `outcome.type` (`choice`, `score`, `boolean`, `abstain`).
 2. Tác vụ Jev được phép: triage/severity của finding, phân loại taxonomy, định tuyến escalation. **Không** được: phát hiện mâu thuẫn/timeline/số học, quyết định canon, đánh giá văn chương, quyền.
 3. `rules` đi trước cho mọi điều kiện kiểm được chính xác.
-4. Chính sách ngoài provider: ngưỡng theo tác vụ, dải abstain, allowlist hành động, giới hạn chi phí. `abstain` → provider mạnh hơn hoặc người.
+4. Chính sách ngoài provider: ngưỡng nằm trong release manifest, khóa theo `(task, question_id, provider, model_version, rubric_version, language)`, dải abstain theo type, allowlist hành động, giới hạn chi phí. `abstain` (lý do theo enum của schema typed-decision v2) → provider mạnh hơn hoặc người. Ngưỡng không có `calibration_profile` chỉ dùng cho shadow.
 5. Promote shadow → active theo từng tác vụ: ≥ 200 ca chủ dự án gán nhãn, macro-F1 ≥ phương án tốt nhất − 0,02, ECE ≤ 0,08, đo theo model version đã ghim [PROPOSAL].
 6. Mỗi lần gọi ghi `decision_invocations` (có `shadow`, `label_json`).
 7. Jev ghim `jev-1.14.0`, không dùng alias.

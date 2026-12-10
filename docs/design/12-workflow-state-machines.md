@@ -65,7 +65,7 @@ stateDiagram-v2
 
 | From | Event | Guard | To | Side effects |
 |---|---|---|---|---|
-| — | tạo run | branch thuộc project; `kind` hợp lệ | `CREATED` | ghim `release_id` từ channel; tạo `budget_accounts` scope `RUN` |
+| — | tạo run | branch thuộc project; `kind` hợp lệ; release không bị đánh dấu `DRIFTED` chưa được chủ dự án xác nhận | `CREATED` | ghim `release_id`: channel `canary` chỉ khi `release_channels.scope_branch_id` = branch của run, còn lại `stable`; tạo `budget_accounts` scope `RUN` |
 | `CREATED` | enqueue | đủ ops quyền; không run active trên branch; ngân sách còn > 0 | `QUEUED` | |
 | `CREATED` | enqueue | thiếu quyền | `BLOCKED_RIGHTS` | `error_code=RIGHTS_DENIED` |
 | `QUEUED` | claim | `not_before <= now()` | `RUNNING` | `lease_epoch+1`, `lease_owner`, `lease_expires_at`, `started_at` |
@@ -74,8 +74,8 @@ stateDiagram-v2
 | `RUNNING` | pause | `pause_requested`, ở ranh giới step | `PAUSED` | bỏ lease |
 | `RUNNING` | lỗi transient đã hết retry | `PROVIDER_TIMEOUT`/`RATE_LIMIT` | `PAUSED` | `error_code`; người dùng resume |
 | `RUNNING` | cần người quyết | blocker, thiếu thông tin, thiếu ngữ cảnh | `WAITING_FOR_INPUT` | `wait_reason`; bỏ lease |
-| `RUNNING` | cần duyệt | policy `HUMAN` | `REVIEW_REQUIRED` | `wait_reason`; bỏ lease |
-| `RUNNING` | hết ngân sách | reserve bị từ chối | `BLOCKED_BUDGET` | `error_code=BUDGET_EXHAUSTED` |
+| `RUNNING` | cần duyệt | draft đi đường `HUMAN` mà không bị chặn (policy `HUMAN`, hoặc `AUTO_GATED` thiếu standing approval), hoặc plan/bible chờ duyệt | `REVIEW_REQUIRED` | `wait_reason`; bỏ lease |
+| `RUNNING` | hết ngân sách | một account trong chuỗi không đủ tiền (khác trần một lệnh gọi, mục 13) | `BLOCKED_BUDGET` | `error_code=BUDGET_EXHAUSTED` |
 | `RUNNING` | mất quyền | `require_ops` hoặc egress DENY | `BLOCKED_RIGHTS` | draft đang mở → `BLOCKED_RIGHTS` |
 | `RUNNING` | hết step, mọi đơn vị xong | | `SUCCEEDED` | `finished_at` |
 | `RUNNING` | kết thúc thiếu đơn vị | ≥ 1 đơn vị đã commit hoặc có coverage gap | `PARTIAL` | `error_detail` liệt kê phần thiếu |
@@ -83,14 +83,14 @@ stateDiagram-v2
 | `RUNNING` | cancel | `cancel_requested` | `CANCELLED` | draft đang mở → `ABANDONED` |
 | `PAUSED` | resume | | `QUEUED` | xoá `pause_requested`, `error_code`; `step.attempt` tăng khi step chạy lại |
 | `WAITING_FOR_INPUT` | input đã nhận | điều kiện của `wait_reason` đã thoả | `QUEUED` | |
-| `REVIEW_REQUIRED` | approval | có dòng `approvals` khớp `subject_sha256` | `QUEUED` | |
+| `REVIEW_REQUIRED` | approval | có dòng `approvals` khớp `subject_sha256` (draft: cả `delta_sha256`) | `QUEUED` | |
 | `WAITING_FOR_INPUT`, `REVIEW_REQUIRED` | dừng ở đây | ≥ 1 đơn vị đã commit | `PARTIAL` | draft đang mở → `ABANDONED` |
 | `BLOCKED_BUDGET` | nâng trần hoặc kỳ mới | reserve khả thi | `QUEUED` | `audit_events` |
-| mọi trạng thái chưa terminal | owner revoke grant | run cần quyền đó (`13-security-rights-and-data-flow.md`) | `BLOCKED_RIGHTS` | API cập nhật; nếu đang `RUNNING` thì bỏ lease và `lease_epoch+1`; draft đang mở → `BLOCKED_RIGHTS` |
+| mọi trạng thái chưa terminal | owner revoke grant | run cần quyền đó (`13-security-rights-and-data-flow.md`) | `BLOCKED_RIGHTS` (không bao giờ `CANCELLED`: cấp grant mới là chạy tiếp được) | API cập nhật; nếu đang `RUNNING` thì bỏ lease và `lease_epoch+1`; draft đang mở → `BLOCKED_RIGHTS` |
 | `BLOCKED_RIGHTS` | ghi grant | ops đủ | `QUEUED` | |
 | mọi trạng thái chờ, `QUEUED`, `CREATED` | cancel | | `CANCELLED` | chương đã commit giữ nguyên |
 
-`wait_reason` [PROPOSAL]: với `REVIEW_REQUIRED`: `DRAFT_APPROVAL`, `CANON_DELTA_APPROVAL`, `PLAN_APPROVAL`, `BIBLE_APPROVAL`; với `WAITING_FOR_INPUT`: `QUALITY_BLOCKED`, `NEEDS_USER_INPUT`, `RETRIEVAL_INSUFFICIENT`, `CHOICE_REQUIRED`.
+`wait_reason` [PROPOSAL]: với `REVIEW_REQUIRED`: `DRAFT_APPROVAL` (một phê duyệt cho cả draft lẫn canon delta), `PLAN_APPROVAL`, `BIBLE_APPROVAL`; với `WAITING_FOR_INPUT`: `QUALITY_BLOCKED`, `NEEDS_USER_INPUT`, `RETRIEVAL_INSUFFICIENT`, `CHOICE_REQUIRED`.
 
 Draft bị chặn đưa run sang `WAITING_FOR_INPUT` (`QUALITY_BLOCKED`). Run **không** tự viết chương kế tiếp.
 
@@ -145,6 +145,7 @@ stateDiagram-v2
     REVISED --> REVIEWING
     QUALITY_BLOCKED --> HUMAN_REVIEW
     HUMAN_REVIEW --> ACCEPTED
+    HUMAN_REVIEW --> HUMAN_REVIEW
     HUMAN_REVIEW --> REVISION_REQUIRED
     HUMAN_REVIEW --> REJECTED
     HUMAN_REVIEW --> ABANDONED
@@ -164,22 +165,26 @@ stateDiagram-v2
 | `DRAFTED` | bắt đầu review | | `REVIEWING` | findings `GATE`, `AI_JUDGE` |
 | `REVIEWING` | còn `BLOCKER` | số vòng sửa tự động trong dòng dõi < 2 | `REVISION_REQUIRED` | lập revision brief |
 | `REVIEWING` | còn `BLOCKER` | đã sửa tự động 2 lần | `QUALITY_BLOCKED` | |
-| `QUALITY_BLOCKED` | (ngay, cùng transaction) | | `HUMAN_REVIEW` | run → `WAITING_FOR_INPUT` |
-| `REVIEWING` | không `BLOCKER` | policy `HUMAN` | `HUMAN_REVIEW` | run → `REVIEW_REQUIRED` |
-| `REVIEWING` | `BLOCKER` chỉ là hạ tầng (`review.unavailable`) | sửa văn không giúp gì | `HUMAN_REVIEW` | run → `WAITING_FOR_INPUT` |
-| `REVIEWING` | commit | `AUTO_GATED`, 0 `BLOCKER` mở, standing approval, delta qua bước 6 | `ACCEPTED` | commit canon |
+| `QUALITY_BLOCKED` | trích delta + verify, rồi chuyển | | `HUMAN_REVIEW` | run → `WAITING_FOR_INPUT` |
+| `REVIEWING` | không `BLOCKER`, delta qua verify | policy `HUMAN` | `HUMAN_REVIEW` | run → `REVIEW_REQUIRED` |
+| `REVIEWING` | không `BLOCKER`, delta qua verify | `AUTO_GATED` nhưng **không** có standing approval còn hiệu lực | `HUMAN_REVIEW` | run → `REVIEW_REQUIRED` |
+| `REVIEWING` | `BLOCKER` chỉ là hạ tầng (`review.unavailable`, `review.schema_invalid`) | sửa văn không giúp gì | `HUMAN_REVIEW` | run → `WAITING_FOR_INPUT` |
+| `REVIEWING` | commit | `AUTO_GATED`, 0 `BLOCKER` mở, standing approval còn hiệu lực, delta qua bước 5 | `ACCEPTED` | commit canon, `approval_mode=AUTO_GATED` |
 | `REVISION_REQUIRED` | có bản sửa | | cha `ABANDONED`, con `REVISED` | con mang `release_id`, `context_pack_id` mới nếu đổi |
 | `REVISED` | review lại | chạy lại **toàn bộ** validator và reviewer | `REVIEWING` | |
-| `HUMAN_REVIEW` | approve + commit | 0 `BLOCKER` mở (đã sửa hoặc dismiss có lý do) | `ACCEPTED` | commit canon |
+| `HUMAN_REVIEW` | chạy lại reviewer/validator thuộc danh sách không dismiss được | | `HUMAN_REVIEW` | chạy thành công và không còn thấy → finding cũ `FIXED` |
+| `HUMAN_REVIEW` | approve + commit | `approvals` `APPROVE` khớp hash draft **và** hash delta; 0 `BLOCKER` mở (đã sửa, hoặc dismiss có lý do nếu detector cho phép) | `ACCEPTED` | commit canon, `approval_mode=HUMAN` + `approved_by`, trên mọi branch |
 | `HUMAN_REVIEW` | `REQUEST_CHANGES` [PROPOSAL] | | `REVISION_REQUIRED` | không tính vào giới hạn 2 |
 | `HUMAN_REVIEW` | người dùng tự sửa văn | | cha `ABANDONED`, con `REVISED` (`author_kind=USER`) | review lại |
-| `HUMAN_REVIEW` | `REJECT` | | `REJECTED` | assertion `PROPOSED` → `REJECTED` |
+| `HUMAN_REVIEW` | `REJECT` | | `REJECTED` | delta artifact chỉ còn để audit (chưa có hàng canon nào) |
 | bất kỳ chưa terminal | run bị huỷ hoặc bị thay | | `ABANDONED` | |
 | bất kỳ chưa terminal | mất quyền | | `BLOCKED_RIGHTS` | |
 
 Draft `SCENE` chỉ đi đến `DRAFTED` (checkpoint). Khi ghép chương, chúng chuyển `ABANDONED` với `status_reason='ASSEMBLED'`; chúng không bao giờ tự commit.
 
-Commit fail ở bước 6 (mâu thuẫn, evidence): draft chưa `ACCEPTED`. `AUTO_GATED`: findings mới → `REVISION_REQUIRED` hoặc `QUALITY_BLOCKED`. `HUMAN`: ở lại `HUMAN_REVIEW`, run `WAITING_FOR_INPUT`.
+`BLOCKER` do bước verify (bước 5 của `06`) hoặc do revalidate lúc commit: draft chưa `ACCEPTED`. Đang `REVIEWING`: → `REVISION_REQUIRED` hoặc `QUALITY_BLOCKED`. Đang `HUMAN_REVIEW`: ở lại, run `WAITING_FOR_INPUT`. Standing approval bị thu hồi giữa `decide` và `commit`: commit từ chối, draft → `HUMAN_REVIEW`.
+
+Đường commit theo **trạng thái draft** (`06` mục 5): `HUMAN_REVIEW` luôn cần người, kể cả trên nhánh `AUTO_GATED`. Draft vào `HUMAN_REVIEW` mà chưa có delta (ví dụ chương đang giữ được chuyển từ P1) phải chạy `extract` + `verify` trước khi duyệt. Finding của `review.unavailable`, `review.schema_invalid`, `V-BND-01`, `V-INJ-01` và detector an toàn/quyền không dismiss được; `CommitService` cưỡng chế.
 
 ## 5. `candidates`
 
@@ -213,22 +218,22 @@ stateDiagram-v2
 
 | From | Event | Guard | To | Side effects |
 |---|---|---|---|---|
-| — | `CandidateBuilder` | patch chỉ chạm allowlist | `PROPOSED` | |
-| `PROPOSED` | freeze | `release_id` tính được; experiment manifest đã hash | `MANIFEST_FROZEN` | dòng `harness_releases` bất biến |
+| — | `CandidateBuilder` | patch chỉ chạm allowlist (không gồm template và model routing của reviewer/extractor: chỉ chủ dự án đổi, level 4) | `PROPOSED` | |
+| `PROPOSED` | freeze | `release_id` tính được; experiment manifest đã hash | `MANIFEST_FROZEN` | dòng `harness_releases` bất biến (trong `nie_exp`) |
 | `MANIFEST_FROZEN` | preflight | G0, G1 đạt | `SANDBOX_READY` | |
 | `SANDBOX_READY` | start | ngân sách experiment đủ | `RUNNING_EXPERIMENTS` | run `EXPERIMENT` `QUEUED` |
 | `RUNNING_EXPERIMENTS` | mọi trial terminal | | `EVALUATING` | |
 | `EVALUATING` | tổng hợp xong | đủ mẫu theo manifest | `GATE_PENDING` | bảng gate |
-| `GATE_PENDING` | quyết định | gate đạt; G7 approval khi change level ≥ 2 | `APPROVED` | `approvals` |
+| `GATE_PENDING` | quyết định | mọi gate mà `10` mục 11 đòi đều đạt, **gồm G7**; chỉ bỏ G7 khi OD-13 bật, change level 1 không đụng văn, và judge đã hiệu chỉnh | `APPROVED` | `gate_results`, `approvals`; `experiments.conclusion`, `decision` |
 | `GATE_PENDING` | quyết định | gate trượt | `REJECTED` | |
 | `GATE_PENDING` | quyết định | cần đổi candidate | `REVISE_REQUESTED` | bản sửa là candidate **mới** |
-| `APPROVED` | đặt canary | branch chỉ định không có run active | `CANARY` | `release_channels.canary` |
-| `CANARY` | đủ N=5 chương | không trigger rollback | `PROMOTED` | `stable` đổi; `promotions` |
-| `CANARY`, `PROMOTED` | rollback | BLOCKER lớp mới, vi phạm canon, cost > 1.5x, hoặc chủ dự án | `ROLLED_BACK` | channel về `previous_release_id`; `rollback_events`; run đang dùng release đó nhận `cancel_requested` |
+| `APPROVED` | đặt canary | `releases import` đã đưa release vào `nie`; branch chỉ định không có run active | `CANARY` | `release_channels.canary` với `scope_branch_id`, `canary_start_seq` |
+| `CANARY` | đủ N=5 chương | không trigger rollback | `PROMOTED` | `stable` đổi; `promotions` (ở `nie`) |
+| `CANARY`, `PROMOTED` | rollback | BLOCKER lớp mới, vi phạm canon, cost > 1.5x, hoặc chủ dự án | `ROLLED_BACK` | channel về `previous_release_id`; `rollback_events` (ở `nie`); run đang dùng release đó nhận `cancel_requested` |
 | chưa terminal | lỗi / huỷ | | `FAILED` / `CANCELLED` | giữ experiment, score |
 | terminal | dọn | | `ARCHIVED` | |
 
-Terminal ở đây: `REJECTED`, `REVISE_REQUESTED`, `ROLLED_BACK`, `FAILED`, `CANCELLED`, và `PROMOTED` (còn một cạnh duy nhất tới `ROLLED_BACK`). Gate và quy trình: `10-experiment-versioning-and-promotion.md`.
+`candidates.status` chỉ do controller role `nie_ctl` đổi; `exp-worker` chỉ ghi kết quả thô. Terminal ở đây: `REJECTED`, `REVISE_REQUESTED`, `ROLLED_BACK`, `FAILED`, `CANCELLED`, và `PROMOTED` (còn một cạnh duy nhất tới `ROLLED_BACK`). Gate và quy trình: `10-experiment-versioning-and-promotion.md`.
 
 ## 6. Các state machine phụ
 
@@ -238,10 +243,10 @@ Terminal ở đây: `REJECTED`, `REVISE_REQUESTED`, `ROLLED_BACK`, `FAILED`, `CA
 
 | From | Event | Guard | To |
 |---|---|---|---|
-| — | extractor đề xuất | quote verify được | `PROPOSED` |
-| — | import/legacy đã chấp nhận | trong commit | `ACCEPTED` |
-| `PROPOSED` | commit | giao thức 06 mục 5 | `ACCEPTED` |
-| `PROPOSED` | reject, draft bị bỏ, trích lại | | `REJECTED` |
+| — | phân tích nguồn chờ duyệt, backfill legacy | quote verify được (legacy được miễn) | `PROPOSED` |
+| — | delta của draft sinh, import đã chấp nhận | trong transaction commit | `ACCEPTED` |
+| `PROPOSED` | người duyệt, "acknowledge legacy chapter" | commit `IMPORT`/`CORRECTION` | `ACCEPTED` |
+| `PROPOSED` | người từ chối, phân tích lại | | `REJECTED` |
 | `ACCEPTED` | correction cùng nhánh | commit `CORRECTION`/`RETCON` | `SUPERSEDED` |
 
 Không có đường từ `REJECTED` hay `SUPERSEDED` quay lại; muốn khôi phục thì thêm dòng mới.
@@ -250,20 +255,21 @@ Không có đường từ `REJECTED` hay `SUPERSEDED` quay lại; muốn khôi p
 
 | Đối tượng | From → To | Event / guard | Side effects |
 |---|---|---|---|
-| `canon_branches` | `ACTIVE` → `FROZEN` | dữ liệu legacy chưa rà, thu hồi quyền, người dùng | commit bị từ chối |
-| | `FROZEN` → `ACTIVE` | đã rà xong hoặc có grant | `audit_events` |
+| `canon_branches` | `ACTIVE` → `FROZEN` | dữ liệu legacy chưa rà, thu hồi quyền, người dùng | commit bị từ chối, trừ `CORRECTION` "acknowledge legacy chapter" do người |
+| | `FROZEN` → `ACTIVE` | mọi chương gắn cờ đã acknowledge, hoặc có grant | `audit_events` |
 | | `ACTIVE`/`FROZEN` → `ARCHIVED` | người dùng; không run active | ẩn khỏi UI |
 | `threads` | `OPEN` ↔ `DEFERRED` | commit | |
 | | `OPEN`/`DEFERRED` → `CLOSED`/`DROPPED` | commit; `DROPPED` cần người duyệt | `closed_commit_id` |
 | `canon_conflicts` | `OPEN` → `RESOLVED` | người chọn; commit `CORRECTION` | |
 | | `OPEN` → `ACCEPTED_AMBIGUITY` | người quyết | context pack trình bày cả hai |
-| `findings` | `OPEN` → `FIXED` | validator/reviewer trên bản con không còn thấy | |
-| | `OPEN` → `DISMISSED_BY_USER` | lý do bắt buộc | |
+| `findings` | `OPEN` → `FIXED` | validator/reviewer chạy thành công trên bản con (hoặc chạy lại trên cùng draft) không còn thấy | |
+| | `OPEN` → `DISMISSED_BY_USER` | lý do bắt buộc; detector không thuộc danh sách không dismiss được (mục 4) | |
 | `model_invocations` | `RESERVED` → `OK`/`ERROR`/`OUTCOME_UNKNOWN` | settle hoặc reaper | ngân sách settle |
 | | `OUTCOME_UNKNOWN` → `OK` | response về muộn | điều chỉnh `spent_usd` |
 | `llm_slots` | trống → giữ → trống | acquire/release; hết hạn coi như trống | |
 | `source_revisions.ingestion_status` | `pending` → `running` → `completed`/`failed`; `failed` → `running` | parse | giữ giá trị cũ của app |
 | `chapter_plans` | `DRAFT` → `APPROVED` → `SUPERSEDED` | người hoặc standing approval; bản mới thay bản cũ | |
+| `planning_artifacts` | `DRAFT` → `APPROVED`/`REJECTED`; `APPROVED` → `SUPERSEDED` | người duyệt; version mới | `approvals` |
 | `experiments` [PROPOSAL] | `CREATED` → `RUNNING` → `COMPLETED`/`ABORTED` | trial đầu; đủ trial; huỷ hoặc hết ngân sách | manifest khoá từ `RUNNING` |
 | `experiment_trials` [PROPOSAL] | `PENDING` → `SUCCEEDED`/`FAILED` | step trial | trial đã terminal không chạy lại để thay số |
 | `reader_studies` [PROPOSAL] | `DRAFT` → `OPEN` → `CLOSED` | chủ dự án | protocol khoá từ `OPEN` |
@@ -272,7 +278,7 @@ Không có đường từ `REJECTED` hay `SUPERSEDED` quay lại; muốn khôi p
 
 ## 7. Run kind và catalogue step viết
 
-`workflow_runs.kind` [PROPOSAL, danh sách chuẩn]: `STORY_SETUP`, `SOURCE_ANALYSIS`, `STRATEGY`, `PLAN_CHAPTERS`, `WRITE_CHAPTERS`, `EXPERIMENT`. Chuỗi stage theo mode: `05-two-writing-modes.md`.
+`workflow_runs.kind` [PROPOSAL, danh sách chuẩn]: `STORY_SETUP`, `SOURCE_ANALYSIS`, `STRATEGY`, `PLAN_CHAPTERS`, `WRITE_CHAPTERS`, `EXPERIMENT`, `EVALUATION` (đo baseline, holdout; dùng từ P5, không cần Evolution). Run `EXPERIMENT`/`EVALUATION` thuộc project synthetic của phiên bản dataset (`04` mục 4.10). Chuỗi stage theo mode: `05-two-writing-modes.md`.
 
 Quy ước `step_key`: `ch/{n}` = số chương, `d{a}` = attempt của draft, `s{i}` = cảnh. Mọi step đầu run và đầu mỗi lần claim chạy lại kiểm cancel, pause, quyền.
 
@@ -280,7 +286,7 @@ Quy ước `step_key`: `ch/{n}` = số chương, `d{a}` = attempt của draft, `
 
 | `step_key` | Việc | Role | Output | Khi thất bại |
 |---|---|---|---|---|
-| `preflight` | release khớp build, quyền, ngân sách, branch `ACTIVE` | code | báo cáo | mismatch → `FAILED` `INTERNAL_DEFECT` |
+| `preflight` | quyền, ngân sách, branch `ACTIVE`; so build với manifest | code | báo cáo | build lệch manifest **không** fail run: ghi `workflow_runs.repro_level` và cảnh báo `RELEASE_BUILD_MISMATCH` |
 | `ch/{n}/plan` | đảm bảo plan `APPROVED` (sinh batch nếu thiếu) | Planner | `chapter_plans` | `HUMAN`: chờ `PLAN_APPROVAL` |
 | `ch/{n}/context/s{i}` | `build_context_pack` | code | `context_packs` | `RETRIEVAL_INSUFFICIENT` |
 | `ch/{n}/s{i}/gen/{v}` | bản nháp cảnh, `v` = 1..`scene_candidates` | Writer | artifact | `SEMANTIC_INVALID`: loại ứng viên; hết ứng viên → finding |
@@ -288,13 +294,13 @@ Quy ước `step_key`: `ch/{n}` = số chương, `d{a}` = attempt của draft, `
 | `ch/{n}/s{i}/edit` | biên tập cảnh | Editor | `drafts` `SCENE` | ngắn/cắt: giữ bản gốc |
 | `ch/{n}/d{a}/assemble` | ghép chương, chốt hash | code | `drafts` `CHAPTER` `DRAFTED` | |
 | `ch/{n}/d{a}/validate` | validator tất định | code | findings `GATE` | lỗi validator → `BLOCKER` |
-| `ch/{n}/d{a}/review/continuity` | review | ContinuityReviewer | findings | `BLOCKER` `review.unavailable` |
+| `ch/{n}/d{a}/review/continuity` | review | ContinuityReviewer | findings | `BLOCKER` `review.unavailable` (không chạy được) hoặc `review.schema_invalid` |
 | `ch/{n}/d{a}/review/literary` | review | LiteraryReviewer | findings | như trên |
-| `ch/{n}/d{a}/decide` | áp mục 4 | code | trạng thái draft | |
-| `ch/{n}/d{a}/brief` | revision brief (`preserve`, `must_not_change`) | code | artifact | |
+| `ch/{n}/d{a}/brief` | khi còn `BLOCKER` và còn vòng sửa: revision brief (`preserve`, `must_not_change`) | code | artifact | |
 | `ch/{n}/d{a+1}/revise` | sửa theo brief → dòng con `REVISED` | Editor | draft con | quá ngắn/cắt → giữ cha, `QUALITY_BLOCKED` khi hết vòng |
-| `ch/{n}/d{a}/extract` | canon delta gắn hash | Extractor | delta artifact | `INVALID_SCHEMA` → `BLOCKER` |
-| `ch/{n}/d{a}/verify` | evidence + mâu thuẫn có kiểu | code | assertions `PROPOSED`, findings | `BLOCKER` |
+| `ch/{n}/d{a}/extract` | canon delta gắn hash, cho draft đi tới quyết định | Extractor | delta artifact | `INVALID_SCHEMA` → `BLOCKER` `extract.schema_invalid` |
+| `ch/{n}/d{a}/verify` | evidence + mâu thuẫn có kiểu | code | delta đã lọc (`drafts.delta_artifact_sha256`), findings; **không** ghi hàng canon | `BLOCKER` |
+| `ch/{n}/d{a}/decide` | áp mục 4 | code | trạng thái draft | |
 | `ch/{n}/d{a}/commit` | transaction canon | CommitService | `canon_commits` | `Stale` → verify lại |
 | `finalize` | chốt `SUCCEEDED`/`PARTIAL` | code | | |
 
@@ -304,13 +310,15 @@ Số ứng viên, số vòng sửa, nhiệt độ là `workflow_params` của re
 
 | Kind | Step | Điểm dừng |
 |---|---|---|
-| `STORY_SETUP` | `intake` → `concepts` → `concept/choose` → `bible/draft` → `bible/validate` → `plot` → `bible/commit` | `CHOICE_REQUIRED` ở chọn concept; `BIBLE_APPROVAL` trước commit `DECISION` |
+| `STORY_SETUP` | `intake` → `concepts` → `concept/choose` → `bible/draft` → `bible/validate` → `plot` → `bible/commit` | `CHOICE_REQUIRED` ở chọn concept; `BIBLE_APPROVAL` trước commit `DECISION` (luôn cần người, kể cả `AUTO_GATED`) |
 | `PLAN_CHAPTERS` | `context` → `plan/{first}-{last}` → `plan/validate` | `PLAN_APPROVAL` nếu `HUMAN` |
 | `STRATEGY` | `snapshot` → `strategies` → `choose` → `branch/create` → `decision/commit` | `CHOICE_REQUIRED` |
 
+Output của các step này (concept, bible, plot, boundary snapshot, strategy, style profile, coverage) lưu ở `planning_artifacts`.
+
 ## 8. Catalogue step `SOURCE_ANALYSIS`
 
-Khoá branch `SOURCE`. Cần ops `ANALYZE`, và `EXTERNAL_PROCESSING` cho provider được dùng.
+Khoá branch `SOURCE`. Cần ops `ANALYZE`, và `EXTERNAL_PROCESSING` cho provider được dùng, trên **mỗi** revision được phân tích. Một nhánh `SOURCE` nhận evidence từ mọi revision gắn ở `project_sources`; align đoạn giữa các ấn bản (`passage_alignments`) làm từ P4, có thể bằng tay.
 
 | `step_key` | Việc | Gọi model? | Ghi chú |
 |---|---|---|---|
@@ -320,7 +328,7 @@ Khoá branch `SOURCE`. Cần ops `ANALYZE`, và `EXTERNAL_PROCESSING` cho provid
 | `batches` | chia cửa sổ; **không vắt qua boundary**; thứ tự: gần boundary, mở đầu, phần còn lại | không | cùng ý với `packages/nie_core/source/study.py:50-57` |
 | `analyze/{pass}/{first}-{last}` | một pass trên một cửa sổ | Extractor | pass: structural, entity, event, state, knowledge, world_rule, thread, style, synthesis; khoá cache gồm pass, boundary, prompt bundle, model |
 | `verify/{pass}/{first}-{last}` | kiểm evidence | không | quote bị loại đếm vào coverage |
-| `resolve/{first}-{last}` | gợi ý gộp entity/alias | tuỳ chọn | mơ hồ → để người quyết, không gộp |
+| `resolve/{first}-{last}` | gợi ý gộp entity/alias | tuỳ chọn | mơ hồ → để người quyết, không gộp; gộp là commit `CORRECTION` |
 | `commit/{pass}/{first}-{last}` | commit `IMPORT` | không | step `SUCCEEDED` trong cùng transaction |
 | `conflicts` | dò xung đột | không | `canon_conflicts` |
 | `digest/{level}/{first}-{last}` | tóm tắt chương, arc | Extractor | `narrative_summaries`, `horizon` = `last` |
@@ -331,17 +339,19 @@ Batch lỗi (content filter, JSON hỏng sau repair): `FAILED_FINAL`, ghi covera
 
 ## 9. Catalogue step `EXPERIMENT`
 
-Chạy trong `exp-worker`, DB `nie_exp`, role `nie_exp`. HOLDOUT **không** chạy ở đây (lệnh `eval` riêng, role `nie_eval`).
+Chạy trong `exp-worker`, DB `nie_exp`, role `nie_exp`. HOLDOUT **không** chạy ở đây (lệnh `eval` riêng, run `EVALUATION`, role `nie_eval`). `exp-worker` chỉ chèn trial thô; ngân sách chỉ đổi qua hàm reserve/settle `SECURITY DEFINER`. Gate và `candidates.status` do controller role `nie_ctl` tính và ghi sau khi đọc kết quả (cột cuối), không phải `exp-worker`.
 
-| `step_key` | Việc | `candidates.status` sau step |
+| `step_key` | Việc | `candidates.status` (controller đặt) |
 |---|---|---|
 | `preflight` | manifest khớp hash; split cho phép; ngân sách `GLOBAL_EXPERIMENT` | |
 | `gate/G0`, `gate/G1` | an toàn, hồi quy tất định | `SANDBOX_READY` |
 | `trial/{case}/{arm}/{replicate}` | sinh output theo release của arm; case nhiều chương dùng branch tạm riêng mỗi trial | `RUNNING_EXPERIMENTS` |
 | `check/{case}/{arm}/{replicate}` | validator, detector của suite | |
-| `judge/{case}/{replicate}/{order}` | so cặp mù, cả hai thứ tự | `EVALUATING` |
-| `aggregate` | metric, khoảng tin cậy | |
-| `gates` | G2–G6 (G5 nhập kết quả pass/fail từ `eval`) | `GATE_PENDING` |
+| `judge/{case}/{replicate}/{order}` | so cặp mù, cả hai thứ tự, **mọi** output dù bị chặn hay không | `EVALUATING` |
+| `aggregate` | metric, khoảng tin cậy; tỷ lệ block của reviewer candidate báo riêng | |
+| (controller) `gates` | G2–G6 vào `gate_results` (G5 đọc pass/fail của `eval`) | `GATE_PENDING` |
+
+Trial thành công hay không chỉ do detector và judge của suite, giống hệt cho hai arm; finding của reviewer thuộc release không quyết thắng thua.
 
 Thứ tự trial xen kẽ hai arm để không lệch theo giờ giá [PROPOSAL]. Hết ngân sách giữa chừng: experiment `ABORTED`, candidate `FAILED` (`BUDGET_EXHAUSTED`), không tính gate trên mẫu dở — đây là ngoại lệ so với `BLOCKED_BUDGET` vì so sánh ghép cặp bị lệch thời gian và provider [PROPOSAL; nếu manifest cho phép tạm dừng thì dùng `BLOCKED_BUDGET`].
 
@@ -368,6 +378,7 @@ def run_step(run, key, inputs, fn):
         if prior := find_reusable(run.resumed_from_run_id, key, input_sha):
             return mark_skipped(step, prior)
         policy.require_ops(run.project_id, ops_for(key))   # điểm enforcement "step start"
+        # gateway còn kiểm lại quyền sau khi giữ slot và trước mỗi lần thử
         mark_running(step, run.lease_epoch)
     out = fn(StepContext(run, step))                        # ngoài transaction
     with tx():
@@ -388,6 +399,7 @@ Step có tác dụng domain (commit, ghi draft) gộp `mark_succeeded` vào **c�
 | Settle | `WHERE id = :inv AND status = 'RESERVED'` | một lần |
 | Draft | `(branch_id, chapter_number, unit, scene_index, attempt)` | UNIQUE |
 | Commit chương | `draft_id` | `uq_commit_one_per_draft`, `chapters (branch_id, number)` |
+| Sửa chữ, acknowledge legacy | `(chapter_id, commit_id)`; `expected_head_seq` | `chapter_revisions` UNIQUE; kiểm `head_seq` |
 | Commit import | step trong cùng transaction + `uq_assert_live` | |
 | Trial | `(experiment_id, arm, case_id, seed)` | UNIQUE |
 | Enqueue | branch | `uq_run_active_branch` (bấm hai lần → 409) |
@@ -459,16 +471,17 @@ Slot LLM: SQL ở `08-model-gateway-and-decision-interface.md` mục 8.1; slot c
 
 ## 13. Lỗi và retry
 
-Chỉ `PROVIDER_TIMEOUT` và `RATE_LIMIT` được retry; retry transport nằm **duy nhất** ở gateway (tối đa 4 lần thử cho một `(step_id, call_key)`, backoff mũ có jitter, tôn trọng `Retry-After`; chi tiết ở `08-model-gateway-and-decision-interface.md`). Workflow không tự retry. [PROPOSAL] Trần 4 tính theo mỗi lần chạy step (`workflow_steps.attempt`): resume bằng tay được 4 lần mới, `attempt_no` vẫn tăng tiếp.
+Chỉ `PROVIDER_TIMEOUT` và `RATE_LIMIT` được retry; retry transport nằm **duy nhất** ở gateway (tối đa 4 lần thử cho một `(step_id, call_key, step_attempt)`, backoff mũ có jitter, tôn trọng `Retry-After`; chi tiết ở `08-model-gateway-and-decision-interface.md`). Workflow không tự retry. `model_invocations.step_attempt` = `workflow_steps.attempt`, nên resume bằng tay được 4 lần mới, còn `attempt_no` vẫn tăng tiếp. Quyền được kiểm lại sau khi giữ slot và trước mỗi lần thử.
 
 | `error_code` | Gateway | Step | Run | Draft | Hết chờ bằng |
 |---|---|---|---|---|---|
 | `PROVIDER_TIMEOUT` | ≤ 4 lần thử; mỗi lần mất response settle `OUTCOME_UNKNOWN` | `FAILED_RETRYABLE` | `PAUSED` | giữ nguyên | người dùng resume |
 | `RATE_LIMIT` | ≤ 4 lần thử | `FAILED_RETRYABLE` | `PAUSED` | giữ nguyên | resume |
-| `INVALID_SCHEMA` | đúng 1 repair | `FAILED_FINAL` | review/extract: tiếp tục với `BLOCKER`; plan/bible: `WAITING_FOR_INPUT`; batch phân tích: coverage gap | `BLOCKER` | retry round hoặc người duyệt |
+| `INVALID_SCHEMA` | đúng 1 repair | `FAILED_FINAL` | review/extract: tiếp tục với `BLOCKER` (`review.schema_invalid`, `extract.schema_invalid`); plan/bible: `WAITING_FOR_INPUT`; batch phân tích: coverage gap | `BLOCKER` | retry round (chạy lại thành công); không dismiss được `review.*` |
 | `SEMANTIC_INVALID` | không retry | `FAILED_FINAL` | như trên | cắt (`length`) → `BLOCKER` → vòng sửa có giới hạn | |
 | `RETRIEVAL_INSUFFICIENT` | không gọi | `FAILED_RETRYABLE` | `WAITING_FOR_INPUT` | giữ `PLANNED` | unpin, tăng ngân sách token, phân tích thêm |
-| `BUDGET_EXHAUSTED` | không gọi | `PENDING` | `BLOCKED_BUDGET` | giữ nguyên | nâng trần |
+| `BUDGET_EXHAUSTED` (account hết tiền) | không gọi | `PENDING` | `BLOCKED_BUDGET` | giữ nguyên | nâng trần |
+| `BUDGET_EXHAUSTED`, detail `PER_CALL_LIMIT` (một lệnh gọi vượt trần của task) | không gọi, không reserve | `FAILED_FINAL` | `PARTIAL` hoặc `FAILED` | `ABANDONED` | release hoặc task mới nâng trần; resume không giúp |
 | `RIGHTS_DENIED` | không gọi; ghi `egress_events` DENY | `PENDING` | `BLOCKED_RIGHTS` | `BLOCKED_RIGHTS` (terminal; sau grant tạo draft mới) | grant |
 | `NEEDS_USER_INPUT` | không retry | `FAILED_RETRYABLE` | `WAITING_FOR_INPUT` | giữ nguyên | người dùng cung cấp |
 | `INTERNAL_DEFECT` | không retry | `FAILED_FINAL` | `FAILED` hoặc `PARTIAL` | `ABANDONED` | sửa code, run mới |
@@ -501,7 +514,7 @@ Cancel không ngắt lời gọi HTTP đang chờ (client đồng bộ [ASSUMPTI
 | Một draft chương mở mỗi `(branch, chapter)` | `uq_draft_open_chapter` |
 | Commit tuần tự trên branch | khoá dòng `canon_branches`; kiểm `head_seq` với `drafts.based_on_seq` |
 | Người sửa canon trong khi run chạy | correction cũng khoá branch, tăng `head_seq`; commit của run revalidate |
-| Concurrency LLM toàn cục | `llm_slots` (2 production, 1 experiment) |
+| Concurrency LLM toàn cục | semaphore trong process; bảng `llm_slots` (2 production, 1 experiment) khi `exp-worker` chạy |
 | Ngân sách | reserve nguyên tử theo chuỗi account |
 | Thứ tự khoá (tránh deadlock) | `workflow_runs` → `canon_branches` → `drafts`; giao dịch ngân sách tách riêng, khoá account theo `id` |
 | Isolation level | `READ COMMITTED` + khoá dòng tường minh |
@@ -554,6 +567,11 @@ sequenceDiagram
 | Commit hai lần cùng `draft_id` | một commit |
 | Provider giả trả 429 liên tục | đúng 4 lần thử, run `PAUSED` |
 | Reviewer giả trả rác | `BLOCKER`; không commit ở cả hai policy |
+| Nhánh `AUTO_GATED`, chương `QUALITY_BLOCKED`, chủ dự án dismiss rồi approve | commit được, `approval_mode=HUMAN`, có `approved_by` |
+| `AUTO_GATED` không có standing approval, 0 `BLOCKER` | draft `HUMAN_REVIEW`, không commit tự động |
+| Dismiss `review.unavailable` rồi approve | bị từ chối; chỉ commit sau khi chạy lại review thành công |
+| Build lệch manifest; canary đặt cho nhánh A, tạo run ở nhánh B | run chạy với cảnh báo; run ở B dùng `stable` |
+| Lệnh gọi vượt trần của task | step `FAILED_FINAL` `PER_CALL_LIMIT`, 0 request, run không `BLOCKED_BUDGET` |
 | Revoke grant giữa chương | 0 request sau revoke; run `BLOCKED_RIGHTS` |
 | Property test: chuỗi sự kiện ngẫu nhiên trên bảng chuyển trạng thái | không chuyển ngoài bảng; terminal không đổi |
 | Hai `enqueue` đồng thời cùng branch | một thành công, một 409 |

@@ -44,7 +44,11 @@
         "HypothesisDesigner"
       ]
     },
-    "project_id": { "type": ["string", "null"], "format": "uuid" },
+    "project_id": {
+      "description": "Luôn có. Experiment, eval, judge và HypothesisDesigner dùng project synthetic của dataset version.",
+      "type": "string",
+      "format": "uuid"
+    },
     "branch_id": { "type": ["string", "null"], "format": "uuid" },
     "snapshot": {
       "description": "Snapshot canon mà task được phép đọc.",
@@ -235,7 +239,6 @@
       },
       "then": {
         "properties": {
-          "project_id": { "type": "string" },
           "mode": { "enum": ["ORIGINAL_CREATION", "NOVEL_CONTINUATION"] }
         }
       }

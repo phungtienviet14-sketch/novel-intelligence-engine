@@ -26,18 +26,18 @@ Chủ sở hữu ghi và quy tắc phụ thuộc module: `03-c4-architecture.md`
 | Context (module) | Bảng | Phạm vi |
 |---|---|---|
 | Project & Rights (`projects`, `policy`) | `writing_projects`, `rights_grants`, `egress_events` | `project_id` |
-| Source (`sources`, `knowledge`) | `novel_projects`, `novel_sources`, `source_revisions`, `source_chapters`, `source_passages`, `source_notes` | `revision_id` (corpus), không có `project_id` |
-| Canon (`canon`) | `canon_branches`, `canon_commits`, `chapters`, `entities`, `entity_aliases`, `assertions`, `evidence_refs`, `events`, `event_participants`, `temporal_relations`, `knowledge_states`, `threads`, `canon_conflicts`, `narrative_summaries` [PROPOSAL] | `project_id` + `branch_id` |
+| Source (`sources`, `knowledge`) | `novel_projects`, `novel_sources`, `source_revisions`, `source_chapters`, `source_passages`, `source_notes`, `project_sources`, `passage_alignments` | `revision_id` (corpus), không có `project_id`; `project_sources` theo `project_id` |
+| Canon (`canon`) | `canon_branches`, `canon_commits`, `chapters`, `chapter_revisions`, `entities`, `entity_aliases`, `entity_merges`, `assertions`, `evidence_refs`, `events`, `event_participants`, `temporal_relations`, `knowledge_states`, `threads`, `canon_conflicts`, `narrative_summaries` [PROPOSAL] | `project_id` + `branch_id` |
 | Retrieval | `context_packs` | `project_id` + `branch_id` |
-| Writing | `chapter_plans`, `drafts`, `approvals` | `project_id` |
-| Evaluation | `findings`, `evaluation_suites`, `benchmark_datasets`, `benchmark_cases`, `scores`, `reader_studies`, `reader_assignments`, `reader_ratings` | `findings` theo project; còn lại toàn cục |
+| Writing | `chapter_plans`, `planning_artifacts`, `drafts`, `approvals` | `project_id` |
+| Evaluation | `findings`, `evaluation_suites`, `benchmark_datasets`, `benchmark_cases`, `evaluation_runs`, `evaluation_outputs`, `scores`, `reader_studies`, `reader_assignments`, `reader_ratings`, `holdout_evaluations` | `findings` theo project; còn lại toàn cục |
 | Workflow | `workflow_runs`, `workflow_steps`, `worker_heartbeats` | `project_id` |
 | Gateway / Decisions | `model_invocations`, `decision_invocations`, `budget_accounts`, `llm_slots` | `project_id` (trừ ngân sách GLOBAL) |
-| Releases / Platform | `prompt_bundles`, `harness_releases`, `release_channels`, `artifacts` | toàn cục |
+| Releases / Platform | `prompt_bundles`, `harness_releases`, `release_channels`, `release_status`, `promotions`, `rollback_events`, `artifacts` | toàn cục |
 | Application | `decision_log`, `audit_events` | `project_id` nullable ở audit |
-| Evolution | `hypotheses`, `candidates`, `experiments`, `experiment_trials`, `promotions`, `rollback_events` | toàn cục (DB `nie_exp`) |
+| Evolution | `hypotheses`, `candidates`, `experiments`, `experiment_trials`, `gate_results` [PROPOSAL] | toàn cục (DB `nie_exp`) |
 
-Hai nghĩa của "project": `novel_projects` là **corpus nguồn** (một tác phẩm, các ấn bản); `writing_projects` là **project của người dùng** (có `mode`). Cột `project_id` ở mọi bảng mới **luôn** trỏ `writing_projects.id`. Bảng corpus không có `project_id`; một project chỉ đọc được corpus qua `writing_projects.source_revision_id`.
+Hai nghĩa của "project": `novel_projects` là **corpus nguồn** (một tác phẩm, các ấn bản); `writing_projects` là **project của người dùng** (có `mode`). Cột `project_id` ở mọi bảng mới **luôn** trỏ `writing_projects.id`. Bảng corpus không có `project_id`; một project chỉ đọc được corpus qua các revision đã gắn ở `project_sources` (hàng `PRIMARY` trùng `writing_projects.source_revision_id`).
 
 ## 3. Sơ đồ ER
 
@@ -54,6 +54,9 @@ erDiagram
     writing_projects ||--o{ rights_grants : holds
     writing_projects ||--o{ egress_events : logs
     source_revisions |o--o{ rights_grants : scoped_to
+    writing_projects ||--o{ project_sources : binds
+    source_revisions ||--o{ project_sources : bound_in
+    source_passages ||--o{ passage_alignments : aligned
 ```
 
 ### 3.2 Lõi canon
@@ -65,7 +68,12 @@ erDiagram
     canon_branches ||--o{ canon_commits : history
     canon_commits ||--o| chapters : publishes
     canon_commits ||--o{ assertions : adds
+    chapters ||--o{ chapter_revisions : revised
     entities ||--o{ entity_aliases : named
+    entities ||--o{ entity_merges : merged
+    events |o--o{ evidence_refs : cites
+    knowledge_states |o--o{ evidence_refs : cites
+    threads |o--o{ evidence_refs : cites
     entities |o--o{ assertions : subject_of
     assertions ||--o{ evidence_refs : cites
     source_passages |o--o{ evidence_refs : quoted_in
@@ -97,6 +105,7 @@ erDiagram
     drafts ||--o{ findings : has
     drafts |o--o| canon_commits : committed_as
     canon_branches ||--o{ chapter_plans : plans
+    canon_branches |o--o{ planning_artifacts : plans
 ```
 
 ### 3.4 Đánh giá và Evolution
@@ -110,7 +119,11 @@ erDiagram
     candidates ||--o{ experiments : tested_in
     experiments ||--o{ experiment_trials : runs
     benchmark_cases ||--o{ experiment_trials : input_of
-    experiment_trials ||--o{ scores : scored
+    evaluation_runs ||--o{ evaluation_outputs : produces
+    benchmark_cases ||--o{ evaluation_outputs : input_of
+    evaluation_outputs |o--o{ experiment_trials : referenced_by
+    evaluation_outputs ||--o{ scores : scored
+    evaluation_outputs ||--o{ reader_assignments : compared
     reader_studies ||--o{ reader_assignments : assigns
     reader_assignments ||--o{ reader_ratings : rated
     candidates ||--o{ promotions : promoted_by
@@ -137,6 +150,7 @@ ALTER TABLE source_chapters
   ADD volume_index int, ADD chapter_index int, ADD position int;
 -- PK đổi (revision_id, number) -> (revision_id, position)
 -- UNIQUE (revision_id, volume_index, chapter_index); `number` giữ lại, không còn unique
+-- backfill `position` cho mọi dòng cũ (mục 9.10) TRƯỚC khi đổi PK
 
 ALTER TABLE source_notes
   ADD boundary_position int,                                         -- NOT NULL sau backfill
@@ -146,17 +160,20 @@ ALTER TABLE source_notes
 
 ALTER TABLE source_revisions ADD CONSTRAINT uq_rev_file_parser       -- P
   UNIQUE (source_id, file_sha256, parser_version);                   -- thay (source_id, file_sha256)
+-- revision_label = '<sha12>-p<parser_version>' (reparse không đụng uq (source_id, revision_label)); dedupe theo (sha, parser_version)
 
 ALTER TABLE chapter_plans
   ADD branch_id uuid, ADD version int NOT NULL DEFAULT 1,
   ADD status text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT','APPROVED','SUPERSEDED'));  -- P giá trị
 -- UNIQUE (branch_id, number, version); UNIQUE (branch_id, number) WHERE status = 'APPROVED'
+ALTER TABLE chapter_plans DROP CONSTRAINT uq_chapter_plans_project_id_number;  -- unique cũ (project_id, number); chạy ở 0009
 
 ALTER TABLE chapters
   ADD branch_id uuid, ADD commit_id uuid, ADD draft_id uuid,
   ADD position int;                                                  -- P: vị trí tự sự của chương
 -- sau backfill: branch_id, commit_id NOT NULL; UNIQUE (branch_id, number); bỏ UNIQUE (project_id, number)
 -- FK (commit_id, branch_id) -> canon_commits(id, branch_id)
+-- UNIQUE (id, project_id): đích FK ghép của findings và chapter_revisions
 
 ALTER TABLE decision_log ADD branch_id uuid, ADD run_id uuid;          -- P
 ```
@@ -181,6 +198,8 @@ CREATE TABLE rights_grants (
   created_by text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX ON rights_grants (project_id, source_revision_id) WHERE revoked_at IS NULL;
 -- append-only; chỉ revoked_at được ghi một lần (NULL -> giá trị)
+-- Tạo project (cả hai mode) ghi grant nội dung project (source_revision_id NULL), nêu provider,
+-- sau màn đồng ý / flag tường minh (13-security-rights-and-data-flow.md)
 
 CREATE TABLE egress_events (
   id uuid PRIMARY KEY, project_id uuid NOT NULL, provider text NOT NULL, model text NOT NULL,
@@ -189,6 +208,8 @@ CREATE TABLE egress_events (
   policy_version text NOT NULL, invocation_id uuid NULL, at timestamptz NOT NULL DEFAULT now());
 CREATE INDEX ON egress_events (project_id, at DESC);   -- append-only
 ```
+
+Lời gọi của thí nghiệm, eval, judge và `HypothesisDesigner` cũng có `project_id`: project synthetic của phiên bản dataset (mục 4.10), nên đi qua cùng quy tắc egress; `BENCHMARK_USE` được đánh giá tại egress, không chỉ lúc nạp case.
 
 Trạng thái quyền **dẫn xuất**, không lưu cột. Quy tắc đánh giá: `13-security-rights-and-data-flow.md`; bảng chuyển trạng thái: `12-workflow-state-machines.md`.
 
@@ -204,6 +225,28 @@ CREATE TABLE source_passages (
 ```
 
 Passage = đoạn văn tách theo `\n\n` của `source_chapters.body` (parser đã nối bằng `\n\n`, `packages/nie_core/source/epub.py:83-95`); `char_start/end` là offset trong `body`. Bảng bất biến: parser đổi thì tạo `source_revisions` mới.
+
+Nhiều ấn bản, bản dịch: mỗi bản là một `source_revisions` riêng, gắn vào project bằng `project_sources`.
+
+```sql
+CREATE TABLE project_sources (
+  project_id uuid NOT NULL REFERENCES writing_projects(id),
+  revision_id uuid NOT NULL REFERENCES source_revisions(id),
+  role text NOT NULL CHECK (role IN ('PRIMARY','REFERENCE')),
+  authority_rank int NOT NULL DEFAULT 100,        -- số nhỏ hơn = ưu tiên cao hơn, như novel_sources
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (project_id, revision_id));
+CREATE UNIQUE INDEX ON project_sources (project_id) WHERE role = 'PRIMARY';
+
+CREATE TABLE passage_alignments (
+  passage_a uuid NOT NULL REFERENCES source_passages(id) ON DELETE CASCADE,
+  passage_b uuid NOT NULL REFERENCES source_passages(id) ON DELETE CASCADE,
+  confidence numeric(4,3) NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+  method text NOT NULL,                           -- 'MANUAL' hoặc phương pháp máy có version
+  PRIMARY KEY (passage_a, passage_b), CHECK (passage_a < passage_b));
+```
+
+Một project có đúng **một** nhánh `SOURCE`, lấy evidence từ mọi revision đã gắn; mỗi revision cần grant riêng. Alignment lên lịch P4 và được làm tay; chưa align thì xung đột giữa các ấn bản không phát hiện được tự động.
 
 ### 4.4 Nhánh và commit
 
@@ -222,8 +265,8 @@ CREATE TABLE canon_branches (
   CHECK ((parent_branch_id IS NULL) = (fork_commit_seq IS NULL)),
   CHECK (parent_branch_id IS NULL OR boundary_position IS NOT NULL),
   CHECK (kind <> 'SOURCE' OR (parent_branch_id IS NULL AND source_revision_id IS NOT NULL)));
-CREATE UNIQUE INDEX uq_branch_one_source ON canon_branches (project_id, source_revision_id)
-  WHERE kind = 'SOURCE';
+CREATE UNIQUE INDEX uq_branch_one_source ON canon_branches (project_id)
+  WHERE kind = 'SOURCE';   -- source_revision_id = revision PRIMARY; revision khác lấy từ project_sources
 
 CREATE TABLE canon_commits (
   id uuid PRIMARY KEY, project_id uuid NOT NULL,                       -- P
@@ -237,33 +280,74 @@ CREATE TABLE canon_commits (
   CHECK (kind <> 'CHAPTER' OR draft_id IS NOT NULL),
   CHECK (approval_mode <> 'HUMAN' OR approved_by IS NOT NULL));
 CREATE UNIQUE INDEX uq_commit_one_per_draft ON canon_commits (draft_id) WHERE draft_id IS NOT NULL;
+
+CREATE TABLE chapter_revisions (          -- sửa chữ chương đã commit; append-only
+  id uuid PRIMARY KEY, project_id uuid NOT NULL, branch_id uuid NOT NULL,
+  chapter_id uuid NOT NULL, commit_id uuid NOT NULL,       -- commit CORRECTION do người tạo
+  body text NOT NULL, summary text NOT NULL, artifact_sha256 char(64) NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (chapter_id, commit_id),
+  FOREIGN KEY (chapter_id, project_id) REFERENCES chapters (id, project_id),
+  FOREIGN KEY (commit_id, branch_id) REFERENCES canon_commits (id, branch_id));
 ```
 
-`release_id` NULL chỉ hợp lệ cho `IMPORT`/`LEGACY_AUTO`. `parent_commit_id` của commit đầu một nhánh con là commit của nhánh cha tại `fork_commit_seq`.
+`release_id` NULL chỉ hợp lệ cho `IMPORT`/`LEGACY_AUTO` và commit do người tạo không qua model (`CORRECTION`, `DECISION`). `parent_commit_id` của commit đầu một nhánh con là commit của nhánh cha tại `fork_commit_seq`.
+
+Văn bản hiện hành của một chương = bản `chapter_revisions` có commit nhìn thấy được mới nhất, không có thì `chapters.body` (`06` mục 7). Bản tối thiểu của `canon_branches` được tạo sớm ở `0006` (mục 8).
 
 ### 4.5 Entity, assertion, evidence
 
 ```sql
-CREATE TABLE entities (
+CREATE TABLE entities (               -- không có cột tên: tên là các hàng entity_aliases
   id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES writing_projects(id),
+  branch_id uuid NOT NULL,                                             -- P: phạm vi nhánh
   type text NOT NULL CHECK (type IN ('CHARACTER','LOCATION','FACTION','ARTIFACT','CONCEPT','RULE')),
-  canonical_name text NOT NULL, notes text,
-  added_commit_id uuid REFERENCES canon_commits(id),                   -- P: phạm vi nhánh
-  first_revealed_position int,                                         -- P: chống rò tương lai
-  UNIQUE (id, project_id));
+  notes text,                                  -- ghi chú riêng của người dùng, không vào context pack
+  added_commit_id uuid NOT NULL,                                       -- P
+  first_revealed_position int NOT NULL,                                -- P: chống rò tương lai
+  UNIQUE (id, project_id),
+  FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id),
+  FOREIGN KEY (added_commit_id, branch_id) REFERENCES canon_commits (id, branch_id));
 
 CREATE TABLE entity_aliases (
-  entity_id uuid NOT NULL, project_id uuid NOT NULL, alias text NOT NULL,
+  id uuid PRIMARY KEY, project_id uuid NOT NULL, branch_id uuid NOT NULL, entity_id uuid NOT NULL,
+  alias text NOT NULL,
   alias_norm text NOT NULL,                                            -- P: NFC + lower, giữ dấu
   language text NOT NULL, source text NOT NULL,
-  added_commit_id uuid, first_revealed_position int,                   -- P
-  PRIMARY KEY (entity_id, alias, language),
-  FOREIGN KEY (entity_id, project_id) REFERENCES entities (id, project_id));
+  is_display boolean NOT NULL DEFAULT false,                           -- P: dùng được làm tên hiển thị
+  first_revealed_position int NOT NULL,
+  added_commit_id uuid NOT NULL, retracted_commit_id uuid,
+  supersedes_alias_id uuid, removed boolean NOT NULL DEFAULT false,    -- P: sửa/bỏ alias kế thừa
+  UNIQUE (id, project_id),
+  FOREIGN KEY (entity_id, project_id) REFERENCES entities (id, project_id),
+  FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id),
+  FOREIGN KEY (supersedes_alias_id, project_id) REFERENCES entity_aliases (id, project_id),
+  FOREIGN KEY (added_commit_id, branch_id) REFERENCES canon_commits (id, branch_id),
+  FOREIGN KEY (retracted_commit_id, branch_id) REFERENCES canon_commits (id, branch_id));
+CREATE UNIQUE INDEX ON entity_aliases (branch_id, entity_id, alias_norm, language)
+  WHERE retracted_commit_id IS NULL;
 CREATE INDEX ON entity_aliases (project_id, alias_norm);
 CREATE INDEX ON entity_aliases USING gin (alias_norm gin_trgm_ops);
+
+CREATE TABLE entity_merges (
+  id uuid PRIMARY KEY, project_id uuid NOT NULL, branch_id uuid NOT NULL,
+  from_id uuid NOT NULL, into_id uuid NOT NULL,
+  first_revealed_position int NOT NULL,        -- P: gộp có thể chính là tiết lộ danh tính
+  added_commit_id uuid NOT NULL, retracted_commit_id uuid,
+  supersedes_merge_id uuid, removed boolean NOT NULL DEFAULT false,    -- P: tách ở nhánh con
+  UNIQUE (id, project_id), CHECK (from_id <> into_id),
+  FOREIGN KEY (from_id, project_id) REFERENCES entities (id, project_id),
+  FOREIGN KEY (into_id, project_id) REFERENCES entities (id, project_id),
+  FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id),
+  FOREIGN KEY (supersedes_merge_id, project_id) REFERENCES entity_merges (id, project_id),
+  FOREIGN KEY (added_commit_id, branch_id) REFERENCES canon_commits (id, branch_id),
+  FOREIGN KEY (retracted_commit_id, branch_id) REFERENCES canon_commits (id, branch_id));
+CREATE UNIQUE INDEX ON entity_merges (branch_id, from_id)
+  WHERE retracted_commit_id IS NULL AND NOT removed;
 ```
 
-Cố ý **không** có unique trên tên: hai nhân vật trùng tên là hợp lệ; gộp entity chỉ theo quyết định tường minh (không gộp vì giống tên).
+Cố ý **không** có unique trên tên giữa các entity: hai nhân vật trùng tên là hợp lệ; gộp entity chỉ theo quyết định tường minh (không gộp vì giống tên).
+Tên hiển thị **không lưu**: nó được dẫn xuất trong `visible_scope` từ alias `is_display` nhìn thấy được (`06` mục 6), nên tên tiết lộ muộn không lọt về trước boundary hay sang nhánh khác.
+Gộp, tách và thêm/bỏ alias là commit `CORRECTION` (`06` mục 7; endpoint ở `05-two-writing-modes.md` mục 5), làm từ P3. CommitService từ chối chuỗi gộp tạo vòng.
 
 ```sql
 CREATE TABLE assertions (
@@ -278,7 +362,8 @@ CREATE TABLE assertions (
   pinned boolean NOT NULL DEFAULT false, confidence numeric(4,3) NULL,
   added_commit_id uuid, retracted_commit_id uuid NULL, supersedes_assertion_id uuid NULL,
   extraction_invocation_id uuid,
-  fingerprint char(64) NOT NULL,                                       -- P: subject|predicate|object|value|valid_from
+  source_revision_ids uuid[] NOT NULL DEFAULT '{}',   -- lineage nguồn; rỗng = nội dung của project
+  fingerprint char(64) NOT NULL,   -- P: subject|predicate|object|value|valid_from|horizon_position; tombstone thêm supersedes_assertion_id
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (id, project_id),
   FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id),
@@ -307,19 +392,32 @@ CREATE UNIQUE INDEX uq_assert_live ON assertions (branch_id, fingerprint)
 
 `FOREIGN KEY (added_commit_id, branch_id)` bảo đảm một dòng chỉ được gắn vào (hoặc rút bởi) commit của **chính nhánh đó**: nhánh con không sửa được dòng của nhánh cha (cách override: `06-narrative-memory-and-canon.md` mục 7).
 
+- `horizon_position` nằm trong fingerprint để phân tích lại với boundary sớm hơn thêm được hàng có horizon nhỏ hơn thay vì bị unique chặn; `visible_scope` khử trùng theo khoá nội dung. `CORRECTION` phải supersede **mọi** hàng sống cùng khoá nội dung trên nhánh.
+- Tombstone cộng `supersedes_assertion_id` vào fingerprint, nên rút hai hàng khác nhau không đụng unique.
+- `lifecycle = PROPOSED`/`REJECTED` chỉ còn dùng cho backfill legacy và phân tích nguồn đang chờ duyệt. Delta của draft sinh nằm trong artifact tới khi commit.
+
 ```sql
 CREATE TABLE evidence_refs (
-  id uuid PRIMARY KEY, project_id uuid NOT NULL, assertion_id uuid NOT NULL,
+  id uuid PRIMARY KEY, project_id uuid NOT NULL,
+  target_type text NOT NULL CHECK (target_type IN
+        ('ASSERTION','KNOWLEDGE_STATE','EVENT','THREAD_OPEN','THREAD_CLOSE')),
+  assertion_id uuid, knowledge_state_id uuid, event_id uuid, thread_id uuid,
   passage_id uuid NULL REFERENCES source_passages(id), draft_id uuid NULL,
   char_start int NOT NULL, char_end int NOT NULL CHECK (char_end > char_start),
   quote_sha256 char(64) NOT NULL, verified_by_code boolean NOT NULL,
   extractor_release_id char(64),
   FOREIGN KEY (assertion_id, project_id) REFERENCES assertions (id, project_id),
+  CHECK (num_nonnulls(assertion_id, knowledge_state_id, event_id, thread_id) = 1),
+  CHECK (CASE target_type WHEN 'ASSERTION' THEN assertion_id WHEN 'KNOWLEDGE_STATE' THEN knowledge_state_id
+         WHEN 'EVENT' THEN event_id ELSE thread_id END IS NOT NULL),
   CHECK (num_nonnulls(passage_id, draft_id) = 1),
-  UNIQUE NULLS NOT DISTINCT (assertion_id, passage_id, draft_id, char_start, char_end));
+  UNIQUE NULLS NOT DISTINCT (target_type, assertion_id, knowledge_state_id, event_id, thread_id,
+                             passage_id, draft_id, char_start, char_end));
 CREATE INDEX ON evidence_refs (assertion_id);
 CREATE INDEX ON evidence_refs (passage_id) WHERE passage_id IS NOT NULL;
 ```
+
+Quote đã kiểm là bắt buộc cho assertion, `knowledge_states`, `events` và việc mở/đóng `threads` do model trích (ADR-021).
 
 Không lưu lại đoạn trích: quote được đọc lại từ passage hoặc artifact draft theo offset, đối chiếu `quote_sha256`.
 
@@ -357,6 +455,9 @@ CREATE TABLE knowledge_states (
   learned_position int NOT NULL, learned_from text,
   revealed_position int NOT NULL,                                      -- P: lúc người đọc biết điều này
   added_commit_id uuid NOT NULL, retracted_commit_id uuid,
+  supersedes_id uuid,                              -- nhánh con ghi đè hàng của nhánh cha
+  UNIQUE (id, project_id),
+  FOREIGN KEY (supersedes_id, project_id) REFERENCES knowledge_states (id, project_id),
   FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id),
   FOREIGN KEY (character_id, project_id) REFERENCES entities (id, project_id),
   FOREIGN KEY (assertion_id, project_id) REFERENCES assertions (id, project_id),
@@ -393,8 +494,16 @@ CREATE TABLE narrative_summaries (                                     -- P: b�
   level smallint NOT NULL, first_position int NOT NULL, last_position int NOT NULL,
   built_at_seq bigint NOT NULL, artifact_sha256 char(64) NOT NULL,
   prompt_bundle_sha256 char(64) NOT NULL, invalidated_at_seq bigint,
+  source_revision_ids uuid[] NOT NULL DEFAULT '{}',
   UNIQUE (branch_id, level, first_position, last_position, built_at_seq));
+
+ALTER TABLE evidence_refs
+  ADD FOREIGN KEY (knowledge_state_id, project_id) REFERENCES knowledge_states (id, project_id),
+  ADD FOREIGN KEY (event_id, project_id) REFERENCES events (id, project_id),
+  ADD FOREIGN KEY (thread_id, project_id) REFERENCES threads (id, project_id);
 ```
+
+Hoãn được tới khi cần: `temporal_relations`, `event_participants`, `narrative_summaries` (và `llm_slots`: dùng semaphore trong process cho tới khi `exp-worker` chạy; channel `canary`/`experiment`: P6). Định nghĩa giữ ở đây; migration của các bảng này có thể thêm sau.
 
 ### 4.7 Context pack, draft, finding, approval
 
@@ -404,6 +513,7 @@ CREATE TABLE context_packs (
   branch_id uuid NOT NULL, snapshot_seq bigint NOT NULL, position int NOT NULL,
   items_json jsonb NOT NULL, retrieval_config_hash char(64) NOT NULL,
   artifact_sha256 char(64) NOT NULL,                                   -- P: bản render
+  source_seq bigint,                       -- head_seq của nhánh SOURCE đã đọc (continuation)
   created_at timestamptz NOT NULL DEFAULT now(), UNIQUE (branch_id, sha256),
   FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id));
 
@@ -433,36 +543,67 @@ CREATE UNIQUE INDEX uq_draft_accepted_chapter ON drafts (branch_id, chapter_numb
 ALTER TABLE evidence_refs ADD FOREIGN KEY (draft_id, project_id) REFERENCES drafts (id, project_id);
 
 CREATE TABLE findings (
-  id uuid PRIMARY KEY, project_id uuid NOT NULL, draft_id uuid NOT NULL,
+  id uuid PRIMARY KEY, project_id uuid NOT NULL,
+  draft_id uuid, chapter_id uuid,          -- chapter_id: chương đã commit (legacy, sửa chữ)
   source text NOT NULL CHECK (source IN ('GATE','AI_JUDGE','HUMAN','READER')),
-  taxonomy_code text NOT NULL, taxonomy_version text NOT NULL,
+  taxonomy_code text CHECK (taxonomy_code IN ('CANON_ERROR','TIMELINE_ERROR','CHARACTER_STATE_ERROR',
+        'CHARACTER_VOICE_DRIFT','MOTIVATION_GAP','CAUSALITY_GAP','PACING_FAILURE','LOW_TENSION',
+        'REPETITION','STYLE_DRIFT','UNSUPPORTED_INFERENCE','THREAD_DROPPED','PROMISE_UNPAID',
+        'UNNATURAL_DIALOGUE','GENERIC_PROSE','READER_DISENGAGEMENT','TOOL_ORCHESTRATION_FAILURE',
+        'RETRIEVAL_FAILURE','BUDGET_OR_LATENCY_FAILURE')),   -- 19 mã ở 09 mục 3
+  taxonomy_version text NOT NULL,
   severity text NOT NULL CHECK (severity IN ('BLOCKER','MAJOR','MINOR','INFO')),
   span int4range, detail text NOT NULL,
   status text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','FIXED','DISMISSED_BY_USER')),
   dismissed_reason text,
-  detector_id text NOT NULL, detector_version text NOT NULL,           -- P (xem 09)
+  detector_id text NOT NULL, detector_version text NOT NULL,   -- canon.*, extract.*, format.*, review.*, V-*
   created_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (draft_id, project_id) REFERENCES drafts (id, project_id),
-  CHECK (status <> 'DISMISSED_BY_USER' OR dismissed_reason IS NOT NULL));
+  FOREIGN KEY (chapter_id, project_id) REFERENCES chapters (id, project_id),
+  CHECK (num_nonnulls(draft_id, chapter_id) >= 1),
+  CHECK (taxonomy_code IS NOT NULL OR detector_id IN ('review.unavailable','review.schema_invalid')),
+  CHECK (status <> 'DISMISSED_BY_USER' OR (dismissed_reason IS NOT NULL AND detector_id NOT IN
+        ('review.unavailable','review.schema_invalid','V-BND-01','V-INJ-01'))));
 CREATE INDEX ON findings (draft_id) WHERE status = 'OPEN' AND severity = 'BLOCKER';
+CREATE INDEX ON findings (chapter_id) WHERE chapter_id IS NOT NULL;
 CREATE INDEX ON findings (taxonomy_code, created_at);
 
 CREATE TABLE approvals (
   id uuid PRIMARY KEY, project_id uuid,                                -- NULL cho candidate
-  subject_type text NOT NULL, subject_id uuid NOT NULL, actor text NOT NULL,
+  subject_type text NOT NULL CHECK (subject_type IN ('DRAFT','BRANCH_POLICY','STORY_BIBLE',
+        'CONCEPT_SET','PLAN','BOUNDARY','STRATEGY','CONFLICT','CANDIDATE')),
+  subject_id uuid NOT NULL, actor text NOT NULL,
   decision text NOT NULL CHECK (decision IN ('APPROVE','REJECT','REQUEST_CHANGES')),
   reason text, subject_sha256 char(64),                                -- P: khoá vào nội dung
-  at timestamptz NOT NULL DEFAULT now());
+  delta_sha256 char(64),                     -- hash canon delta đi cùng draft
+  at timestamptz NOT NULL DEFAULT now(),
+  CHECK (subject_type <> 'DRAFT' OR decision <> 'APPROVE'
+         OR (subject_sha256 IS NOT NULL AND delta_sha256 IS NOT NULL)));
 CREATE INDEX ON approvals (subject_type, subject_id, at DESC);          -- append-only
+
+CREATE TABLE planning_artifacts (
+  id uuid PRIMARY KEY, project_id uuid NOT NULL REFERENCES writing_projects(id), branch_id uuid,
+  kind text NOT NULL CHECK (kind IN ('CONCEPT_SET','BIBLE','PLOT','BOUNDARY_SNAPSHOT',
+        'STRATEGY_SET','STYLE_PROFILE','COVERAGE')),
+  version int NOT NULL DEFAULT 1,
+  status text NOT NULL DEFAULT 'DRAFT'
+        CHECK (status IN ('DRAFT','APPROVED','REJECTED','SUPERSEDED')),          -- P giá trị
+  artifact_sha256 char(64) NOT NULL, based_on_seq bigint NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (id, project_id), UNIQUE NULLS NOT DISTINCT (project_id, branch_id, kind, version),
+  FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id));
 ```
 
-`subject_type` [PROPOSAL]: `DRAFT`, `CANON_DELTA`, `BRANCH_POLICY`, `STORY_BIBLE`, `STRATEGY`, `CANDIDATE`.
+Một approval `APPROVE` cho draft khoá **cả** hash draft (`subject_sha256`) lẫn hash canon delta (`delta_sha256`); không có phê duyệt riêng cho delta.
+`planning_artifacts` giữ concept, bible, plot, boundary snapshot, bộ strategy, style profile và coverage report. Chọn một phương án (concept, strategy) = tạo version mới chỉ chứa phương án đó, `APPROVED`, kèm một dòng `approvals` trỏ tới nó.
 
 ### 4.8 Workflow, gateway, release
 
 ```sql
 CREATE TABLE workflow_runs (
-  id uuid PRIMARY KEY, project_id uuid NOT NULL, branch_id uuid, kind text NOT NULL,
+  id uuid PRIMARY KEY, project_id uuid NOT NULL, branch_id uuid,
+  kind text NOT NULL CHECK (kind IN ('STORY_SETUP','SOURCE_ANALYSIS','STRATEGY','PLAN_CHAPTERS',
+        'WRITE_CHAPTERS','EXPERIMENT','EVALUATION')),
   status text NOT NULL CHECK (status IN ('CREATED','QUEUED','RUNNING','PAUSED','WAITING_FOR_INPUT',
         'REVIEW_REQUIRED','BLOCKED_BUDGET','BLOCKED_RIGHTS','SUCCEEDED','PARTIAL','FAILED','CANCELLED')),
   priority int NOT NULL DEFAULT 0, lease_owner text, lease_epoch bigint NOT NULL DEFAULT 0,
@@ -475,6 +616,7 @@ CREATE TABLE workflow_runs (
   created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz,
   UNIQUE (id, project_id),
   FOREIGN KEY (branch_id, project_id) REFERENCES canon_branches (id, project_id),
+  CHECK (kind <> 'WRITE_CHAPTERS' OR branch_id IS NOT NULL),
   CHECK ((status = 'RUNNING') = (lease_owner IS NOT NULL)));
 CREATE UNIQUE INDEX uq_run_active_branch ON workflow_runs (branch_id)
   WHERE branch_id IS NOT NULL AND status NOT IN ('SUCCEEDED','PARTIAL','FAILED','CANCELLED');
@@ -508,7 +650,8 @@ CREATE UNIQUE INDEX ON budget_accounts (scope, project_id, period_start)
   NULLS NOT DISTINCT WHERE scope <> 'RUN';
 
 CREATE TABLE model_invocations (
-  id uuid PRIMARY KEY, step_id uuid REFERENCES workflow_steps(id),     -- NULL chỉ với dòng legacy
+  id uuid PRIMARY KEY, step_id uuid REFERENCES workflow_steps(id),     -- NULL: dòng legacy, dòng P1
+  step_attempt int NOT NULL DEFAULT 1,        -- = workflow_steps.attempt; trần retry tính theo nó
   project_id uuid NOT NULL, attempt_no int NOT NULL, role text NOT NULL, provider text NOT NULL,
   model_requested text NOT NULL, model_returned text, params_json jsonb NOT NULL DEFAULT '{}',
   prompt_template_id text, prompt_bundle_sha256 char(64),
@@ -526,6 +669,12 @@ CREATE TABLE model_invocations (
 CREATE UNIQUE INDEX ON model_invocations (step_id, call_key, attempt_no) WHERE step_id IS NOT NULL;
 CREATE INDEX ON model_invocations (project_id, created_at);
 CREATE INDEX ON model_invocations (status) WHERE status = 'RESERVED';
+
+-- Đường ghi duy nhất của ngân sách và hàng ledger RESERVED (thân hàm: 08 mục 9).
+-- SECURITY DEFINER, chủ hàm nie_owner, cố định search_path; REVOKE ALL FROM PUBLIC, GRANT EXECUTE cho role runtime.
+--   budget_reserve(...): khoá chuỗi account, kiểm trần, cộng reserved_usd, chèn model_invocations 'RESERVED'
+--   budget_settle(inv, status, cost, ...): chỉ hàng còn 'RESERVED', đúng một lần, cost >= 0
+-- Tạo ở 0005 (bản chưa có cột step), CREATE OR REPLACE ở 0006 khi ledger đủ cột.
 
 CREATE TABLE decision_invocations (
   id uuid PRIMARY KEY, project_id uuid, step_id uuid, task_id text NOT NULL, provider text NOT NULL,
@@ -545,8 +694,17 @@ CREATE TABLE harness_releases (release_id char(64) PRIMARY KEY, manifest_json js
   created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE release_channels (channel text PRIMARY KEY CHECK (channel IN ('stable','canary','experiment')),
   release_id char(64) NOT NULL REFERENCES harness_releases, previous_release_id char(64),
-  changed_by text NOT NULL, changed_at timestamptz NOT NULL DEFAULT now());
+  changed_by text NOT NULL, changed_at timestamptz NOT NULL DEFAULT now(),
+  scope_branch_id uuid REFERENCES canon_branches(id),     -- nhánh duy nhất dùng canary
+  canary_start_seq bigint,
+  CHECK (channel <> 'canary' OR (scope_branch_id IS NOT NULL AND canary_start_seq IS NOT NULL)));
+CREATE TABLE release_status (id uuid PRIMARY KEY,        -- append-only; dòng mới nhất thắng (ack-drift thêm dòng ACTIVE)
+  release_id char(64) NOT NULL REFERENCES harness_releases,
+  status text NOT NULL CHECK (status IN ('ACTIVE','DRIFTED')),
+  reason text NOT NULL, at timestamptz NOT NULL DEFAULT now());
 ```
+
+`promotions` và `rollback_events` (mục 4.9) nằm ở DB `nie`, do `releases` sở hữu, nên rollback chỉ cần một database. Release tạo trong `nie_exp` chỉ vào `nie` qua bước tin cậy `releases import`: chép manifest, prompt bundle và bằng chứng gate, tính lại hash, sau đó mới đặt được canary (`10-experiment-versioning-and-promotion.md`).
 
 `artifacts` là content-addressed nên không có `project_id`: mọi truy cập đi qua một dòng tham chiếu có `project_id`; không API nào nhận sha256 từ client rồi trả nội dung. Purge khi thu hồi quyền phải đếm tham chiếu trước khi xoá file; dòng `artifacts` ở lại, đặt `purged_at`.
 
@@ -559,19 +717,43 @@ CREATE TABLE release_channels (channel text PRIMARY KEY CHECK (channel IN ('stab
 | `evaluation_suites` | `id`, `name`, `version`, `manifest_json`, `content_sha256`, `frozen_at` | UNIQUE `(name, version)`; bất biến sau `frozen_at` |
 | `benchmark_datasets` | `id`, `name`, `version`, `content_sha256`, `frozen_at` | như trên |
 | `benchmark_cases` | `id`, `dataset_id`, `split`, `mode`, `genre`, `rights`, `difficulty`, `invariants_json`, `group_key`, `input_artifact_sha256` | `split IN (DEV,VALIDATION,HOLDOUT)`; một `group_key` chỉ ở một split |
-| `experiments` | `id`, `candidate_id`, `baseline_release_id`, `candidate_release_id`, `suite_id`, `dataset_id`, `manifest_json`, `manifest_sha256`, `status`, `budget_account_id` | manifest bất biến |
-| `experiment_trials` | `id`, `experiment_id`, `arm`, `case_id`, `seed`, `release_id`, `status`, `output_artifact_sha256` | UNIQUE `(experiment_id, arm, case_id, seed)`; `arm IN (BASELINE,CANDIDATE)` |
-| `scores` | `id`, `trial_id`, `evaluator_id`, `evaluator_version`, `dimension`, `value`, `explanation_artifact_sha256` | UNIQUE `(trial_id, evaluator_id, evaluator_version, dimension)`; append-only |
+| `experiments` | `id`, `candidate_id`, `baseline_release_id`, `candidate_release_id`, `suite_id`, `dataset_id`, `manifest_json`, `manifest_sha256`, `status`, `budget_account_id`, `conclusion`, `decision`, `decided_by`, `decided_at` | manifest bất biến; thí nghiệm bị loại vẫn phải ghi `conclusion` và `decision` |
+| `evaluation_runs` | `id`, `kind`, `suite_id`, `dataset_id`, `release_id`, `workflow_run_id`, `status`, `created_at` | có từ P5, dùng được khi chưa có Evolution (đo baseline) |
+| `evaluation_outputs` | `id`, `evaluation_run_id`, `case_id`, `seed`, `release_id`, `status`, `output_artifact_sha256` | UNIQUE `(evaluation_run_id, case_id, release_id, seed)` |
+| `experiment_trials` | `id`, `experiment_id`, `arm`, `case_id`, `seed`, `release_id`, `status`, `output_id` (→ `evaluation_outputs`) | UNIQUE `(experiment_id, arm, case_id, seed)`; `arm IN (BASELINE,CANDIDATE)` |
+| `scores` | `id`, `output_id`, `evaluator_id`, `evaluator_version`, `dimension`, `value`, `explanation_artifact_sha256` | UNIQUE `(output_id, evaluator_id, evaluator_version, dimension)`; append-only |
 | `reader_studies` | `id`, `protocol_json`, `status`, `created_at` | |
-| `reader_assignments` | `id`, `study_id`, `reader_pseudonym`, `trial_a_id`, `trial_b_id`, `order_seed` | UNIQUE `(study_id, reader_pseudonym, trial_a_id, trial_b_id)` |
+| `reader_assignments` | `id`, `study_id`, `reader_pseudonym`, `output_a_id`, `output_b_id`, `order_seed` | UNIQUE `(study_id, reader_pseudonym, output_a_id, output_b_id)` |
 | `reader_ratings` | `id`, `assignment_id`, `choice`, `dimensions_json`, `free_text`, `at` | không lưu tên, email |
 | `hypotheses` | `id`, `statement`, `change_level`, `observation_artifact_sha256`, `created_at` | |
 | `candidates` | `id`, `hypothesis_id`, `base_release_id`, `patch_json`, `release_id`, `change_level`, `status` | `status` theo `12-workflow-state-machines.md` |
-| `promotions` | `id`, `candidate_id`, `channel`, `from_release_id`, `to_release_id`, `approval_id`, `gate_results_json`, `at` | append-only |
-| `rollback_events` | `id`, `channel`, `from_release_id`, `to_release_id`, `trigger`, `actor`, `at` | append-only |
+| `gate_results` [PROPOSAL] | `id`, `experiment_id`, `gate`, `verdict`, `detail_json`, `computed_by`, `at` | ở `nie_exp`; append-only; chỉ `nie_ctl` ghi; `nie_exp` không ghi được |
+| `holdout_evaluations` | `id`, `dataset_id`, `baseline_release_id`, `candidate_release_id`, `evaluation_run_id`, `verdict`, `at` | ở `nie_eval`; append-only; verdict G5 do `nie_eval` ghi, `nie_ctl` chỉ đọc pass/fail; đếm ngân sách holdout |
+| `promotions` | `id`, `candidate_id` (NULL khi release do deploy), `channel`, `from_release_id`, `to_release_id`, `approval_id`, `gate_results_json`, `at` | ở `nie`; append-only |
+| `rollback_events` | `id`, `channel`, `from_release_id`, `to_release_id`, `trigger`, `actor`, `at` | ở `nie`; append-only |
 | `audit_events` | `id bigint identity`, `at`, `actor`, `action`, `subject_type`, `subject_id`, `project_id`, `detail jsonb` | append-only |
 
 Chống rò split bằng ràng buộc, không bằng quy ước: `CREATE EXTENSION btree_gist; ALTER TABLE benchmark_cases ADD CONSTRAINT one_split_per_group EXCLUDE USING gist (dataset_id WITH =, group_key WITH =, split WITH <>);`
+
+### 4.10 Database, role và ma trận bảng
+
+Ba database `nie`, `nie_exp`, `nie_eval` trên cùng một server, **đều dựng bằng cùng một chuỗi Alembic** (mọi migration ở mục 8 chạy cho cả ba). Mọi bảng tồn tại ở cả ba; ma trận nói dữ liệu thật nằm ở đâu.
+
+| Nhóm bảng (rev tạo) | `nie` | `nie_exp` | `nie_eval` |
+|---|---|---|---|
+| Project, quyền, egress, ngân sách, ledger (`0005`) | project của người dùng | project synthetic | project synthetic |
+| Release, workflow, artifacts (`0006`) | có | có (release candidate sinh ở đây) | có |
+| Source, canon, draft, findings, context pack (`0007`) | có | branch tạm của trial | branch tạm khi chạy holdout |
+| `evaluation_suites`, `benchmark_*`, `evaluation_*`, `scores` (`0011`) | study và đo baseline | DEV, VALIDATION | HOLDOUT |
+| `reader_*` (`0011`) | có | — | — |
+| `holdout_evaluations` (`0011`) | — | — | có |
+| `hypotheses`, `candidates`, `experiments`, `experiment_trials`, `gate_results` (`0012`) | — | có | — |
+| `promotions`, `rollback_events` (`0006`) | có | — | — |
+| `approvals` (`0007`) | có (gồm `CANDIDATE`) | standing approval của project synthetic | như `nie_exp` |
+
+**Project synthetic.** Mỗi database experiment/benchmark seed một `writing_projects` cho mỗi phiên bản dataset, kèm `rights_grants` thật (`BENCHMARK_USE`, `EXTERNAL_PROCESSING`, liệt kê provider) và account ngân sách. `workflow_runs`, `model_invocations`, `egress_events` của trial, eval, judge, `HypothesisDesigner` dùng `project_id` đó, nên `project_id` giữ `NOT NULL` và gateway áp cùng quy tắc egress.
+
+**Role** (tạo bằng script bootstrap trước `alembic upgrade`; grant đầy đủ: `09-evolution-engine.md` mục 7.2): `nie_owner` (chủ bảng, chạy migration), `nie_app` (runtime production), `nie_exp` (chỉ chèn trial thô; không `UPDATE` gate hay `candidates.status`; ngân sách chỉ qua hàm `SECURITY DEFINER` reserve/settle), `nie_ctl` (tính gate, sở hữu trạng thái candidate), `nie_eval` (ghi verdict G5 vào `holdout_evaluations` ở `nie_eval`, nơi `nie_exp` không `CONNECT` được). Ở DB `nie`, `nie_ctl` chỉ có `CONNECT` và `SELECT` trên `approvals` (đọc approval `CANDIDATE`).
 
 ## 5. Append-only
 
@@ -583,11 +765,15 @@ Hai lớp, vì một lớp là không đủ:
 ```sql
 -- gắn dạng: AFTER UPDATE OR DELETE ... FOR EACH ROW (AFTER để cột GENERATED đã được tính;
 -- BEFORE UPDATE thấy cột `search` là NULL và sẽ chặn nhầm). TRUNCATE chặn bằng quyền role.
+-- Role nie_owner phải tồn tại TRƯỚC trigger này (script bootstrap, mục 4.10; DB scratch của test cũng
+-- chạy script đó): pg_has_role báo lỗi nếu role không có. IF lồng nhau để chỉ gọi nó khi nie.purge bật.
 CREATE FUNCTION nie_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE allowed text[] := TG_ARGV;   -- cột được phép đổi khi UPDATE
 BEGIN
-  IF current_setting('nie.purge', true) = 'on' AND pg_has_role(current_user, 'nie_owner', 'member') THEN
-    IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+  IF coalesce(current_setting('nie.purge', true), '') = 'on' THEN
+    IF pg_has_role(current_user, 'nie_owner', 'member') THEN
+      IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+    END IF;
   END IF;
   IF TG_OP = 'UPDATE' AND (to_jsonb(NEW) - allowed) = (to_jsonb(OLD) - allowed) THEN RETURN NEW; END IF;
   RAISE EXCEPTION 'append-only: % on %', TG_OP, TG_TABLE_NAME USING ERRCODE = 'restrict_violation';
@@ -596,13 +782,15 @@ END $$;
 
 | Bảng | UPDATE được phép | Ghi chú thêm (trigger riêng) |
 |---|---|---|
-| `canon_commits`, `evidence_refs`, `egress_events`, `approvals`, `context_packs`, `decision_log`, `audit_events`, `scores`, `promotions`, `rollback_events`, `events`, `event_participants`, `temporal_relations`, `chapters`, `source_passages` | không | |
+| `canon_commits`, `evidence_refs`, `egress_events`, `approvals`, `context_packs`, `decision_log`, `audit_events`, `scores`, `promotions`, `rollback_events`, `events`, `event_participants`, `temporal_relations`, `chapters`, `chapter_revisions`, `source_passages`, `release_status`, `gate_results`, `holdout_evaluations` | không | |
 | `assertions` | `lifecycle`, `added_commit_id`, `retracted_commit_id`, `pinned` | `added_commit_id`, `retracted_commit_id` chỉ NULL → giá trị; `lifecycle` theo `12` mục 6; đổi `pinned` ghi `audit_events` |
 | `knowledge_states` | `retracted_commit_id` | ghi một lần |
 | `threads` | `status`, `closed_commit_id` | `closed_commit_id` ghi một lần |
 | `rights_grants` | `revoked_at` | ghi một lần |
 | `model_invocations` | cột kết quả (`status`, `model_returned`, `response_artifact_sha256`, `finish_reason`, `tokens_*`, `cost_usd`, `latency_ms`, `error_code`, `error_detail_code`, `usage_estimated`, `system_fingerprint`, `price_window`, `provider_request_id`, `settled_at`) | chỉ khi `OLD.status = 'RESERVED'`, hoặc `OUTCOME_UNKNOWN` → `OK` khi đối soát |
-| `entities`, `entity_aliases` | `notes`, `canonical_name` | đổi tên ghi `audit_events`; tên cũ thành alias |
+| `entities` | `notes` | đổi tên = thêm/rút alias qua commit `CORRECTION`, không `UPDATE` |
+| `entity_aliases`, `entity_merges` | `retracted_commit_id` | ghi một lần |
+| `planning_artifacts` | `status` | nội dung mới = version mới |
 
 Xoá vật lý chỉ xảy ra qua `purge_project(project_id)` (role chủ, `SET LOCAL nie.purge='on'`), dùng khi người dùng xoá project hoặc theo kết quả rà soát thu hồi quyền; `audit_events` được giữ.
 
@@ -613,7 +801,7 @@ Xoá vật lý chỉ xảy ra qua `purge_project(project_id)` (role chủ, `SET 
 | ISO-1 | Mọi bảng project-scoped có `project_id NOT NULL` (trừ `approvals` của candidate, `decision_invocations`/`audit_events` ngoài project); FK ghép `(child_ref, project_id)` về `UNIQUE (id, project_id)` của cha: tham chiếu chéo project bị DB từ chối |
 | ISO-2 | FK ghép `(commit_id, branch_id)`: không gắn dòng vào commit của nhánh khác |
 | ISO-3 | Repository chỉ nhận `ProjectScope(project_id)` hoặc `VisibleScope` (`06` mục 6); không có hàm đọc canon theo `id` trần |
-| ISO-4 | Corpus chỉ đọc được qua `writing_projects.source_revision_id` hoặc `canon_branches.source_revision_id` |
+| ISO-4 | Corpus chỉ đọc được qua revision đã gắn vào project ở `project_sources`, và chỉ khi revision đó còn grant |
 | ISO-5 | Không dùng Row Level Security ở giai đoạn một người dùng [PROPOSAL]; cột `project_id` đã sẵn để bật sau |
 
 Test: chèn assertion project A trỏ entity project B phải lỗi FK; chạy mọi endpoint đọc của project A với id của project B phải 404.
@@ -636,6 +824,7 @@ CREATE INDEX ON source_passages USING gin (search);
 CREATE INDEX ON source_passages USING gin (lower(text) gin_trgm_ops);
 CREATE INDEX ON chapters USING gin (search);
 CREATE INDEX ON threads USING gin (search);
+-- chapter_revisions có cột `search` và index cùng công thức; chỉ bản nhìn thấy mới nhất được trả về
 ```
 
 - Tiếng Việt: âm tiết tách bằng dấu cách nên `simple` hoạt động ở mức âm tiết; tên nhiều âm tiết tìm bằng `phraseto_tsquery`. Bỏ dấu làm mất phân biệt (ví dụ "ma"/"má"), nên kết quả khớp đúng dấu (qua `alias_norm`/trigram) được xếp trên. [ASSUMPTION] luật mặc định của `unaccent` đổi `đ` thành `d`; phải có test.
@@ -647,14 +836,14 @@ CREATE INDEX ON threads USING gin (search);
 
 | Rev | Phase | Nội dung | Loại | `downgrade` |
 |---|---|---|---|---|
-| `0005_safety_rights_budget` | P1 | `rights_grants`, `egress_events`, `budget_accounts` (+ số dư từ `llm_usage`); `writing_runs` thêm `lease_epoch`, `lease_expires_at`, `held_chapter_json` [PROPOSAL] và trạng thái `waiting_for_input`; `writing_projects.data_class`, `is_dry_run`; `source_chapters` thêm `volume_index/chapter_index/position`, đổi PK; `source_revisions` unique mới | expand | được |
-| `0006_traceability` | P2 | `artifacts`, `prompt_bundles`, `harness_releases`, `release_channels`, `workflow_runs`, `workflow_steps`, `llm_slots`, `model_invocations`, `decision_invocations`, `audit_events`, role `nie_app`; backfill `llm_usage`, `writing_runs` | expand | được |
-| `0007_canon_expand` | P3 | mọi bảng mục 4.3–4.7; cột mới nullable ở `writing_projects`, `chapters`, `chapter_plans`, `source_notes`; `unaccent`, `nie_simple` | expand | được |
+| `0005_safety_rights_budget` | P1 | (trước đó: script bootstrap tạo `nie_owner`); `rights_grants`, `egress_events`, `budget_accounts` (+ số dư từ `llm_usage`); `model_invocations` tối thiểu (reservation + invocation, chưa có `step_id`); hàm `budget_reserve`/`budget_settle`; `writing_runs` thêm `lease_epoch`, `lease_expires_at`, `held_chapter_json` [PROPOSAL], trạng thái `waiting_for_input`, và unique một-run-hoạt-động tính cả `waiting_for_input`; `writing_projects.data_class`, `is_dry_run`; `source_chapters` thêm `volume_index/chapter_index/position`, backfill `position` rồi đổi PK; `source_revisions` unique mới | expand | được, trừ khi đã có hai chương trùng `number`; mất grant, ledger, chương đang giữ |
+| `0006_traceability` | P2 | `artifacts`, `prompt_bundles`, `harness_releases`, `canon_branches` tối thiểu (một nhánh `main` mỗi project), `release_channels`, `release_status`, `promotions`, `rollback_events`, `workflow_runs`, `workflow_steps`, `llm_slots`, `model_invocations` đủ cột + FK step, `decision_invocations`, `audit_events`; app chuyển sang role `nie_app`; backfill `llm_usage`, `writing_runs` | expand | được |
+| `0007_canon_expand` | P3 (từ P3a) | các bảng còn lại mục 4.3–4.7 và cột còn lại của `canon_branches`; cột mới nullable ở `writing_projects`, `chapters`, `chapter_plans`, `source_notes`; `unaccent`, `nie_simple` | expand | được |
 | `0008_canon_backfill` | P3 | SQL idempotent mục 9 | data | xoá dòng đã backfill |
-| `0009_canon_enforce` | P3 | `NOT NULL`, unique theo nhánh, trigger append-only, index | enforce | nới ràng buộc; từ chối nếu đã có hai nhánh trùng số chương |
+| `0009_canon_enforce` | P3 | `NOT NULL`, unique theo nhánh, bỏ `uq_chapter_plans_project_id_number`, trigger append-only, index | enforce | nới ràng buộc; từ chối nếu đã có hai nhánh trùng số chương |
 | `0010_retire_legacy` | cuối P4 | xuất rồi `DROP` `canon_facts`, `canon_threads`, `writing_runs`, `scene_drafts`, `llm_usage` | contract | **không** (`raise`), chỉ restore |
-| `0011_quality` | P5 | bảng đánh giá, `btree_gist` | expand | được |
-| `0012_evolution` | P6 | bảng Evolution (cả DB `nie_exp`) | expand | được |
+| `0011_quality` | P5 | bảng đánh giá (gồm `evaluation_runs`, `evaluation_outputs`, `holdout_evaluations`), `btree_gist` | expand | được |
+| `0012_evolution` | P6 | `hypotheses`, `candidates`, `experiments`, `experiment_trials` (trỏ `evaluation_outputs`), `gate_results` | expand | được |
 
 Trình tự triển khai mỗi bậc (ứng dụng một người dùng nên **dừng hẳn, không dual-write**): dừng `api`, `worker` → backup (mục 10) → `alembic upgrade` → `nie backfill` (nếu có phần cần file) → `nie verify-migration` → khởi động code mới.
 
@@ -671,7 +860,7 @@ Nguyên tắc: giữ id cũ (`assertions.id = canon_facts.id`, `threads.id = can
 | `source_revision_id IS NOT NULL` | `NOVEL_CONTINUATION` | `UNVERIFIED_SOURCE` | `HUMAN` |
 | còn lại | `ORIGINAL_CREATION` | `UNPUBLISHED_DRAFT` | `HUMAN` |
 
-`genre_profile`: `tien_hiep` + `vi` → `vi_tien_hiep` (`packages/nie_core/db/models/writing.py:44-45`). `AUTO_GATED` là phê duyệt đứng đã ghi nhận của chủ dự án nên migration không tự bật; bật sau bằng một dòng `approvals(subject_type='BRANCH_POLICY')` [OPEN OD-01].
+`genre_profile`: `tien_hiep` + `vi` → `xianxia_vi` (nguồn: `packages/nie_core/db/models/writing.py:44-45`); app kiểm lúc khởi động rằng mọi giá trị có file trong `configs/genre_profiles`. Mỗi project có nguồn nhận một hàng `project_sources` `PRIMARY`. `AUTO_GATED` là phê duyệt đứng đã ghi nhận của chủ dự án nên migration không tự bật; bật sau bằng một dòng `approvals(subject_type='BRANCH_POLICY')` [OPEN OD-01].
 
 ### 9.2 Project continuation đã tồn tại
 
@@ -679,19 +868,19 @@ Không tạo `rights_grants` → trạng thái dẫn xuất `UNKNOWN` → không
 
 ### 9.3 Nhánh, commit, chương
 
-1. Continuation: tạo nhánh `SOURCE` (`head_seq = 1`) với một commit `IMPORT/IMPORT`; nhánh `CONTINUATION` có `parent = SOURCE`, `fork_commit_seq = 1`, `boundary_position = ordinal_chương_nguồn_cuối * 10000 + 9999`.
-2. Original: một nhánh `ORIGINAL`, không parent. Cả hai: `approval_policy = HUMAN`, tên `main`.
+1. Continuation: tạo nhánh `SOURCE` (tên `source`, `head_seq = 1`) với một commit `IMPORT/IMPORT`; nhánh `main` (đã có từ `0006`) thành `CONTINUATION` có `parent = SOURCE`, `fork_commit_seq = 1`, `boundary_position = ordinal_chương_nguồn_cuối * 10000 + 9999`. Các commit phân tích lại sau này trên `SOURCE` vẫn hiện trong continuation: snapshot đọc nhánh `SOURCE` tới head, chặn bởi boundary/horizon (`06` mục 6).
+2. Original: nhánh `main` là `ORIGINAL`, không parent. Cả hai: `approval_policy = HUMAN`.
 3. Mỗi `chapters` theo thứ tự `number` → commit `seq = k`, `kind = IMPORT`, `approval_mode = LEGACY_AUTO`, `content_sha256 = sha256(body)`; gán `branch_id`, `commit_id`, `position`. Ordinal: `number` (original) hoặc `ordinal_boundary + number - first_chapter + 1`.
 4. `chapter_plans`: `branch_id` = nhánh `main`, `version = 1`, `status = 'APPROVED'`.
 
 ### 9.4 Chương bị gắn cờ (`flags_json.accepted_with_flags = true`)
 
-Đây là chương không qua gate nhưng đã vào canon (`packages/nie_core/writing/engine.py:477-499`).
+Đây là chương không qua gate nhưng đã vào canon (`packages/nie_core/writing/engine.py:477-499`). Từ P1, fact/thread của các chương này đã bị loại khỏi context (`15-implementation-roadmap.md`).
 
 - Giữ nguyên văn bản trong `chapters` (không xoá công sức người dùng), commit `LEGACY_AUTO`.
 - Fact của chương đó nhập ở `PROPOSED` (ngoài snapshot); thread mở bởi chương đó ở `DEFERRED`.
-- Tạo `drafts` (`HUMAN_REVIEW`, artifact = body) và `findings` từ `flags_json.issues` (`blocking` → `BLOCKER`, còn lại `MINOR`; `detector_id='legacy'`).
-- Nhánh chứa ít nhất một chương như vậy được đặt `FROZEN`. Mở lại: với từng chương, hoặc dismiss finding kèm lý do rồi commit `CORRECTION` nâng fact lên `ACCEPTED`, hoặc tạo nhánh retcon fork trước chương đó (`06` mục 7).
+- **Không** tạo draft và không chèn hàng `chapters` thứ hai: `findings` từ `flags_json.issues` gắn vào chương đã có (`draft_id` NULL, `chapter_id`; `blocking` → `BLOCKER`, còn lại `MINOR`; `detector_id='legacy.flag'`).
+- Nhánh chứa ít nhất một chương như vậy được đặt `FROZEN`. Mở lại: với từng chương, chủ dự án thực hiện "acknowledge legacy chapter" — một commit `CORRECTION` do người, được phép trên nhánh `FROZEN`, dismiss finding kèm lý do, nâng fact lên `ACCEPTED`; chương cuối cùng được acknowledge thì nhánh về `ACTIVE` trong cùng transaction. Cách khác: tạo nhánh retcon fork trước chương đó (`06` mục 7).
 
 ### 9.5 `canon_facts` → `assertions`
 
@@ -701,7 +890,9 @@ Không tạo `rights_grants` → trạng thái dẫn xuất `UNKNOWN` → không
 | Từ chương sinh không gắn cờ | `GENERATED` | `INFERRED` | `ACCEPTED` | `main`, commit của chương `source_chapter` |
 | Từ chương gắn cờ, hoặc không tìm thấy chương | `GENERATED` | `HYPOTHESIS` | `PROPOSED` | `main`, chưa commit |
 
-Chung: `subject_entity_id = NULL`, `predicate = 'legacy.statement'`, `value_json = {"text": fact}`, `fingerprint = sha256('legacy:' || id)` (giữ mọi dòng, không gộp), không có `evidence_refs` (miễn trừ ADR-021 chỉ cho predicate này, và code mới không được tạo predicate này). `revealed_position = position chương + 9999`. Fact nguồn ở `PROPOSED` sẽ được thay bằng kết quả phân tích lại có evidence.
+Fact của project continuation (nguồn lẫn sinh) mang `source_revision_ids = {source_revision_id}`; project original để rỗng.
+
+Chung: `subject_entity_id = NULL`, `predicate = 'legacy.statement'`, `value_json = {"text": fact}`, `fingerprint = sha256('legacy:' || id)` (giữ mọi dòng, không gộp), không có `evidence_refs` (miễn trừ ADR-021 chỉ cho predicate này; code mới không được tạo nó, trừ giai đoạn chuyển tiếp P3a → P3b, khi engine hiện có vẫn ghi fact dạng này qua `CommitService`, xem `15-implementation-roadmap.md`). `revealed_position = position chương + 9999`. Fact nguồn ở `PROPOSED` sẽ được thay bằng kết quả phân tích lại có evidence.
 
 ### 9.6 `canon_threads` → `threads`
 
@@ -713,13 +904,14 @@ Chung: `subject_entity_id = NULL`, `predicate = 'legacy.statement'`, `value_json
 
 | Cũ | Mới |
 |---|---|
-| `queued`, `running`, `waiting_for_input` | `CANCELLED`, `error_detail = 'migrated'` |
+| `queued`, `running`; `waiting_for_input` không có chương giữ | `CANCELLED`, `error_detail = 'migrated'` |
+| `waiting_for_input` có `held_chapter_json` | `WAITING_FOR_INPUT` (`wait_reason = 'QUALITY_BLOCKED'`) ở P2 (`writing_runs` và `held_chapter_json` được giữ nguyên); sang P3a, khi đã có bảng `drafts` (`0007`), `nie backfill` tạo draft `HUMAN_REVIEW` (artifact = chương giữ, findings `legacy.flag`); delta được trích và verify trước khi duyệt |
 | `succeeded` | `SUCCEEDED` |
 | `failed` | `FAILED`, `error_code = 'INTERNAL_DEFECT'` |
 | `budget_exhausted` | `PARTIAL` nếu có chương tạo trong khoảng `started_at..finished_at`, ngược lại `FAILED`; `error_code = 'BUDGET_EXHAUSTED'` |
 | `cancelled` | `CANCELLED` |
 
-`kind = 'WRITE_CHAPTERS'`, `params_json = {"target_chapter": target_chapters}`; `release_id` NULL (không tái lập được).
+`kind = 'WRITE_CHAPTERS'`, `params_json = {"target_chapter": target_chapters}`; `release_id` NULL (không tái lập được). Trước khi `DROP writing_runs`: số draft `HUMAN_REVIEW` từ backfill phải bằng số `held_chapter_json` khác NULL.
 
 ### 9.8 `scene_drafts` → `drafts`
 
@@ -740,12 +932,12 @@ FROM llm_usage u JOIN budget_accounts a
 ON CONFLICT (id) DO NOTHING;
 ```
 
-Số dư (đặt ở `0005`, tính lại ở `0006`): `PROJECT.spent_usd = SUM(usd) theo project`; `GLOBAL_PRODUCTION.spent_usd = SUM(usd) toàn bộ`, `limit_usd` = `NIE_LLM_BUDGET_USD` (mặc định 5), `period = 'LIFETIME'`. Bỏ bước này là trần ngân sách bị reset về 0. `project.limit_usd = COALESCE(budget_usd, trần global)` (`packages/nie_core/llm/budget.py:18-20`).
+Từ `0005` code ghi chi phí chỉ vào `model_invocations` (`llm_usage` không nhận dòng mới), nên backfill không đếm đôi. Số dư đặt ở `0005` từ `llm_usage` rồi cộng dồn qua reserve/settle: `PROJECT.spent_usd = SUM(usd) theo project`; `GLOBAL_PRODUCTION.spent_usd = SUM(usd) toàn bộ`, `limit_usd` = `NIE_LLM_BUDGET_USD` (mặc định 5), `period = 'LIFETIME'`. Bỏ bước này là trần ngân sách bị reset về 0. `project.limit_usd = COALESCE(budget_usd, trần global)` (`packages/nie_core/llm/budget.py:18-20`).
 
 ### 9.10 Source đã nạp (D8)
 
-- Backfill tạm: `volume_index` = thứ tự xuất hiện của `volume` (`dense_rank`), `chapter_index = number`, `position = row_number() OVER (PARTITION BY revision_id ORDER BY number) * 10000`.
-- Chương đã bị gộp **không khôi phục được bằng SQL**. `nie reparse <revision>` đọc lại `data/originals/<sha>.epub` bằng parser mới (chỉ cục bộ); nếu số chương hoặc nội dung khác thì tạo `source_revisions` mới (`parser_version = '2'`) và để project cũ trỏ revision cũ cho tới khi chủ dự án chuyển.
+- Chạy trong `0005`, trước khi đổi PK. Backfill tạm: `volume_index` = thứ tự xuất hiện của `volume` (`dense_rank`), `chapter_index = number`, `position = row_number() OVER (PARTITION BY revision_id ORDER BY number) * 10000`.
+- Chương đã bị gộp **không khôi phục được bằng SQL**. `nie reparse <revision>` đọc lại `data/originals/<sha>.epub` bằng parser mới (chỉ cục bộ); nếu số chương hoặc nội dung khác thì tạo `source_revisions` mới (`parser_version = '2'`, `revision_label = '<sha12>-p2'`) và để project cũ trỏ revision cũ cho tới khi chủ dự án chuyển.
 - `source_notes`: `boundary_position` = vị trí cuối của `last_chapter`; `first_chapter/last_chapter` đổi từ số chương sang ordinal. Notes không theo sang revision mới.
 - `source_passages` sinh từ `body` bằng code tất định (cả cho revision cũ).
 
@@ -755,13 +947,14 @@ Số dư (đặt ở `0005`, tính lại ở `0006`): `PROJECT.spent_usd = SUM(u
 |---|---|
 | Chương | `count(chapters WHERE commit_id IS NULL) = 0` |
 | Fact, thread | số `assertions` có `legacy.statement` = số `canon_facts`; số `threads` ≥ số `canon_threads` |
-| Chi phí | `SUM(model_invocations.cost_usd) = SUM(llm_usage.usd)`; số dư account khớp |
-| Nhánh | mỗi project ≥ 1 nhánh; `head_seq = max(canon_commits.seq)` |
+| Chi phí | tổng `cost_usd` của các dòng backfill = `SUM(llm_usage.usd)`; số dư account khớp |
+| Nhánh | mỗi project có nhánh `main`; `head_seq = max(canon_commits.seq)` |
+| Chương giữ | draft `HUMAN_REVIEW` từ backfill = số `held_chapter_json` khác NULL; không có `(branch_id, number)` trùng |
 | Quyền | không project continuation nào có grant được tạo bởi migration |
 
 ## 10. Downgrade và backup
 
-1. Trước **mọi** migration: `pg_dump -Fc` ghi ra file **trong container** rồi `docker compose cp` ra ổ thứ hai (không dùng redirect của shell); copy `data/originals`, `data/artifacts`.
+1. Trước **mọi** migration: `pg_dump -Fc` của cả `nie`, `nie_exp`, `nie_eval` (database nào đã có) ghi ra file **trong container** rồi `docker compose cp` ra ổ thứ hai (không dùng redirect của shell); copy `data/originals` và toàn bộ cây `data/artifacts`.
 2. Trước `0008` và `0010`: restore thử bản dump vào database scratch và chạy `nie verify-migration` trên đó. Chưa restore được thì chưa có backup.
 3. `downgrade` của bậc expand chỉ an toàn khi code mới **chưa** ghi dữ liệu. Sau khi đã có commit mới, đường lui là restore dump (mất dữ liệu từ lúc dump).
 4. Code cũ không chạy được sau `0009` (`chapters.commit_id NOT NULL`).
@@ -772,7 +965,10 @@ Số dư (đặt ở `0005`, tính lại ở `0006`): `PROJECT.spent_usd = SUM(u
 
 | Test | Kỳ vọng |
 |---|---|
-| Upgrade `0004` → head trên DB seed có: chương gắn cờ, continuation project, run đang chạy, usage | Mục 9.11 đạt; nhánh có chương cờ ở `FROZEN` |
+| Upgrade `0004` → head trên DB seed có: chương gắn cờ, continuation project, run đang chạy, run giữ chương, usage | Mục 9.11 đạt; nhánh có chương cờ ở `FROZEN`; acknowledge không tạo chương trùng |
+| Gộp hai entity rồi tách; đổi tên hiển thị sau boundary | Kiểm tri thức dùng chung sau gộp; tên mới không lọt về trước boundary |
+| `UPDATE` được phép khi chưa từng đặt `nie.purge`, trên DB scratch mới | Không lỗi role |
+| Dismiss finding `review.unavailable` | Vi phạm CHECK |
 | Chạy `0008` hai lần | Không tạo dòng trùng |
 | `UPDATE canon_commits`, `DELETE FROM chapters` bằng `nie_app` | Lỗi quyền hoặc trigger |
 | `UPDATE assertions SET value_json` | Lỗi trigger |
@@ -788,5 +984,6 @@ Số dư (đặt ở `0005`, tính lại ở `0006`): `PROJECT.spent_usd = SUM(u
 - OD-07: bỏ Redis (bảng `llm_slots` giả định bỏ).
 - OD-09: không có cột embedding.
 - OD-11: nếu mở `zh` cần cột bigram.
+- Trần ngân sách `GLOBAL_*` và `llm_slots` nằm theo từng database, không có trần chung cho ba database: rủi ro chấp nhận.
 - Chưa có OD: DDL, trigger, index chưa được chạy trên PostgreSQL; hành vi `unaccent` với `đ`, ctype của database, kích thước GIN, thời gian backfill trên dữ liệu thật đều chưa đo.
-- Chưa có OD: các cột/bảng gắn [PROPOSAL] (đặc biệt `horizon_position`, `revealed_position` ở `knowledge_states`/`threads`, phạm vi nhánh của `entities`, `narrative_summaries`, `params_json`/`wait_reason` ở `workflow_runs`) cần được chốt vào contract.
+- Chưa có OD: các cột/bảng gắn [PROPOSAL] (đặc biệt `horizon_position`, `revealed_position` ở `knowledge_states`/`threads`, `gate_results`, `narrative_summaries`, `params_json`/`wait_reason` ở `workflow_runs`) cần được chốt vào contract.

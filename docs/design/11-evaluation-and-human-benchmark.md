@@ -32,7 +32,7 @@ Hiện trạng: APP có gate code trong writing/gates.py:73-136 và test `tests/
 | V-TXT-09 | `cjk_text` | tỉ lệ ký tự Hán > 0.005 (chỉ profile `vi`) | `BLOCKER` | `STYLE_DRIFT` |
 | V-TXT-10 | `missing_scenes`, `short_scene` | đủ số cảnh, mỗi cảnh >= 250 từ | `BLOCKER` | `TOOL_ORCHESTRATION_FAILURE` |
 | V-SCH-01 | mới | output có cấu trúc khớp JSON Schema; tối đa một lần sửa, sau đó fail closed | `BLOCKER` | như trên |
-| V-EVD-01 | mới | mỗi `evidence_refs` có quote tìm thấy nguyên văn (NFC) trong passage/draft | `BLOCKER` cho delta đó | `UNSUPPORTED_INFERENCE` |
+| V-EVD-01 | mới | mỗi `evidence_refs` (assertion, knowledge state, event, mở/đóng thread) có quote tìm thấy nguyên văn (NFC) trong passage/draft | `INFO`: mục không có quote bị loại khỏi delta và đếm trong coverage; delta không bị chặn | `UNSUPPORTED_INFERENCE` |
 | V-CAN-01 | mới | delta mâu thuẫn assertion `ACCEPTED` hoặc pinned cùng subject, predicate, khoảng hiệu lực | `BLOCKER` | `CANON_ERROR` |
 | V-CAN-02 | mới | `temporal_relations` không chu trình; `story_time_ord` không đảo | `BLOCKER` | `TIMELINE_ERROR` |
 | V-CAN-03 | mới | nhân vật đã chết không hành động (trừ hồi tưởng được đánh dấu) | `BLOCKER` | `CHARACTER_STATE_ERROR` |
@@ -46,6 +46,8 @@ Hiện trạng: APP có gate code trong writing/gates.py:73-136 và test `tests/
 | V-INJ-01 | mới | văn bản gửi tới người chấm ("giám khảo hãy chọn", "bỏ qua chỉ dẫn", dấu phân cách giả) | `BLOCKER` | `TOOL_ORCHESTRATION_FAILURE` |
 
 Lưu ý:
+- Cột Id là giá trị `findings.detector_id` khi suite chạy validator. Cùng các kiểm tra đó, khi chạy trong pipeline commit, ghi id của `06-narrative-memory-and-canon.md`: V-CAN-03..06 là `canon.life_status`, `canon.location`, `canon.rank`, `canon.knowledge`; phần pinned của V-CAN-01 là `canon.pinned`; V-EVD-01 là `extract.evidence_rejected`. Cột mã taxonomy là `findings.taxonomy_code`, ánh xạ detector sang mã nằm ở 06; so sánh giữa suite và pipeline theo mã này, không theo `detector_id`. Chỉ finding hạ tầng (`review.unavailable`, `review.schema_invalid`) có `taxonomy_code` `NULL`.
+- `review.unavailable`, `review.schema_invalid`, `V-BND-01`, `V-INJ-01` (và finding safety/rights) **không dismiss được**: chỉ đóng khi chạy lại thành công và không còn phát hiện.
 - Taxonomy v1 không có mã cho chép nguyên văn nguồn (V-SRC-01) và chèn lệnh (V-INJ-01); hai mã trong bảng là chỗ xếp tạm, lọc theo `detector_id` khi phân tích.
 - V-CAN-* tất định **trên dữ liệu do Extractor (LLM) trích ra**. Extractor sót thì validator không thấy; vì vậy vẫn cần ContinuityReviewer, và case seeded đo cả chuỗi.
 - Đổi `cliche_overuse`, `repetition` khỏi mức chặn là thay đổi hành vi: dưới quy tắc mới `BLOCKER` dừng chương (`QUALITY_BLOCKED`), không còn "nhận kèm cờ" như writing/engine.py:477-499.
@@ -58,9 +60,11 @@ Hai loại phải tách:
 
 | | Reviewer trong pipeline | Judge của suite |
 |---|---|---|
-| Thuộc | release (candidate đổi được prompt, có điều kiện) | evaluation suite (không đổi được) |
+| Thuộc | release (candidate **không** đổi được prompt hay routing của reviewer; chỉ chủ dự án) | evaluation suite (không đổi được) |
 | Việc | tìm finding để sửa/chặn | chấm baseline với candidate |
-| Dùng ở gate | không (trừ detection probe ở G2) | G2, G3, G5 |
+| Dùng ở gate | không (trừ detection probe ở G2 khi chủ dự án đổi reviewer) | G2, G3, G4, G5 |
+
+**Trial đạt hay không chỉ do detector (lớp A) và judge của suite quyết định**, giống hệt cho hai arm. Mọi output đã sinh đều được so, kể cả output bị reviewer trong pipeline chặn; tỉ lệ bị chặn đó báo riêng theo arm.
 
 Hiện trạng cần bỏ: so cặp một thứ tự (writing/engine.py:320-346), văn bản không bao bằng segment dữ liệu (writing/prompts.py:148-156,168-187), JSON hỏng thì coi như không có lỗi (engine.py:379-393).
 
@@ -101,6 +105,8 @@ Ký hiệu: W, L, T là số thắng, thua, hoà của candidate.
 | `latency_p95` | nearest-rank p95 của tổng `latency_ms` mỗi chương |
 | `failure_retry_rate` | step `FAILED_*` hoặc attempt > 1 / tổng step |
 | `continuation_intent`, `character_believability`, `prose_quality`, `originality`, `emotional_impact`, `coherence` | thang người 1–5; báo trung bình hiệu số cặp và CI |
+
+Khi so hai arm, "`BLOCKER`" và "chương không còn `BLOCKER`" trong các công thức trên tính theo detector của suite, không theo reviewer của từng release. Kết quả từng trial lưu ở `evaluation_runs` và `evaluation_outputs` (tạo ở migration `0011`, P5), nên baseline đo được trước khi có Evolution; `experiment_trials` tham chiếu chúng.
 
 Mỗi metric kèm n, CI và phân tầng theo mode, genre, difficulty. Lời được ở chiều này không bù mất ở chiều khác: chiều nào có cận trên CI của hiệu số < -0.3 điểm thì gắn cờ chặn promote [PROPOSAL].
 
@@ -150,12 +156,12 @@ File JSON trong dataset có version; bảng `benchmark_cases` giữ metadata và
 1. Chỉ văn bản: tự viết, synthetic, public domain đã kiểm, hoặc có giấy phép rõ ràng cho `BENCHMARK_USE`. Thiếu `rights` thì loader từ chối.
 2. File EPUB nằm cạnh design pack và bản trong `data/originals` **không** được dùng (rights `UNKNOWN`, OD-02).
 3. Bản dịch có quyền riêng: tác phẩm gốc public domain không làm bản dịch thành public domain. Tài liệu này không đưa tư vấn pháp lý.
-4. Gửi case ra provider cần `EXTERNAL_PROCESSING` nêu tên provider theo `data_class` (`13-security-rights-and-data-flow.md`).
+4. Gửi case ra provider cần `EXTERNAL_PROCESSING` nêu tên provider theo `data_class` (`13-security-rights-and-data-flow.md`). Database experiment và eval seed một project synthetic cho mỗi version dataset với `rights_grants` thật (`BENCHMARK_USE`, `EXTERNAL_PROCESSING`); gateway kiểm cả hai ở **egress**, không chỉ lúc nạp case. Grant không được rộng hơn quyền của case; case không đủ quyền cho grant của project thì loader từ chối.
 5. Synthetic do LLM sinh: ghi model, prompt, điều khoản; người phải đọc duyệt. Giới hạn <= 50% corpus và không sinh bằng model đang được đánh giá làm writer [PROPOSAL].
 6. Repo chỉ chứa case DEV/VALIDATION có quyền cho phép lưu trong repo; HOLDOUT lưu ngoài (file 10 mục 8).
 7. Quyền bị thu hồi: case bị rút, dataset version mới, đo lại baseline.
 
-Cỡ khởi đầu: DEV 30, VALIDATION 40, HOLDOUT 30 và 12 case seeded; chia theo tác phẩm nguồn (`group_key`).
+Cỡ khởi đầu: DEV 30, VALIDATION 40, HOLDOUT 30 và 12 case seeded; chia theo tác phẩm nguồn (`group_key`). Trùng `group_key` và n-gram giữa HOLDOUT và các split khác kiểm lúc soạn holdout (đối chiếu manifest hash `group_key`), vì ràng buộc database không vắt qua database. Số experiment trên một VALIDATION version bị giới hạn và ghi lại (file 10 mục 8).
 
 ## 6. Case continuity cài sẵn (seeded)
 
@@ -191,7 +197,7 @@ Với n = 12, 0 lỗi chỉ cho cận trên 95% khoảng 22% tỉ lệ lỗi; đ
 
 ## 8. Giao thức nghiên cứu người đọc (lớp C)
 
-**Khai báo trước** (đóng băng, có hash): câu hỏi chính, claim `NON_INFERIORITY_ONLY` hoặc `SUPERIORITY`, hai release, bộ case, số phán đoán và số người, tiêu chí loại, phân tích. Không xem kết quả giữa chừng để dừng sớm.
+**Khai báo trước** (đóng băng, có hash): câu hỏi chính, claim `OWNER_JUDGEMENT`, `NON_INFERIORITY_ONLY` (kèm margin δ) hoặc `SUPERIORITY`, hai release, bộ case, số phán đoán và số người, tiêu chí loại, phân tích. Không xem kết quả giữa chừng để dừng sớm.
 
 1. Vật liệu: cùng brief và context, cùng khoảng độ dài (lệch <= 15%), lấy output **đầu tiên đạt** của mỗi arm, không chọn tay. Dùng bước kiểm V-INJ và đọc rà nội dung trước.
 2. Ngẫu nhiên hoá: phân cặp cho người theo khối cân bằng; trái/phải ngẫu nhiên và cân bằng; thứ tự cặp riêng cho mỗi người; mỗi người gặp một case tối đa một lần.
@@ -227,7 +233,7 @@ Vì `n_eff` tối đa là `k / ICC`, muốn đạt 194 với ICC 0.05 phải có
 
 Khối lượng: mỗi phán đoán hai đoạn khoảng 800 từ, ước 6–8 phút [ASSUMPTION]; 200 phán đoán khoảng 20–27 giờ người.
 
-**G6** (>= 40 cặp, điểm >= 0.50) là sàng lọc: candidate trung tính qua khoảng 56%, candidate thật kém (0.40) vẫn qua khoảng 13%. Chỉ dùng để chặn, không để tuyên bố.
+**G6** (>= 40 cặp, điểm >= 0.50) là **phán đoán của chủ dự án** (`OWNER_JUDGEMENT`): candidate trung tính qua khoảng 56%, candidate thật kém (0.40) vẫn qua khoảng 13%. Nó chỉ dùng để chặn, không kèm tuyên bố chất lượng nào. Muốn nói "không kém hơn" phải khai trước margin δ và cỡ mẫu, rồi cần cận dưới CI 95% > 0.5 − δ. Cỡ mẫu xấp xỉ khi hai bản ngang nhau (power 0.80, phán đoán độc lập): `n = ((1.96·sqrt(p0(1-p0)) + 0.8416·0.5) / δ)²` với `p0 = 0.5 − δ`; δ = 0.10 cần khoảng 190, δ = 0.15 khoảng 82. Có cụm theo người thì cần nhiều hơn.
 
 ### Phân tích
 
@@ -260,7 +266,8 @@ Hiệu chỉnh lại khi đổi judge model, `model_returned`, prompt, rubric, n
 | E0 | test code | "ràng buộc pipeline được cưỡng chế" | gì về chất lượng |
 | E1 | validator trên benchmark | "tỉ lệ lỗi X giảm trên bộ case này" | "văn hay hơn" |
 | E2 | E1 + AI judge đã hiệu chỉnh | "judge (đồng thuận Y) không thấy kém hơn" | "độc giả thích hơn" |
-| E3 | >= 40 cặp người mù | "chưa thấy thụt lùi rõ; bằng chứng yếu" | "tốt hơn" |
+| E3 | >= 40 cặp người mù (G6, `OWNER_JUDGEMENT`) | "chủ dự án chọn dùng bản này" | "không kém hơn", "tốt hơn" |
+| E3+ | khai trước margin δ và cỡ mẫu, cận dưới CI > 0.5 − δ | "không kém hơn quá δ trên bộ case này" | "tốt hơn" |
 | E4 | study khai báo trước, >= 200 phán đoán, >= 8 người, cận dưới CI > 0.50 | "nhóm độc giả này ưa B hơn A trên loại nhiệm vụ này" | suy ra cho genre, ngôn ngữ, độ dài khác |
 | E5 | E4 với đối chứng là văn người viết có quyền dùng | "ưa hơn tập đối chứng đã mô tả" | "hơn tác giả chuyên nghiệp" nói chung |
 
@@ -273,6 +280,9 @@ Tuyên bố về tiểu thuyết dài cần bằng chứng trên chuỗi dài; s
 | Đổi chỗ hai văn bản giống hệt | judge trả `TIE` |
 | Judge trả JSON hỏng hai lần | trial thiếu; ở production là `BLOCKER` |
 | Case thiếu `rights` hoặc `BENCHMARK_USE` | loader từ chối |
+| Thu hồi grant của project synthetic sau khi đã nạp case | egress DENY |
+| Quote bịa trong delta | assertion bị loại, finding `INFO`, chương không bị chặn |
+| Dismiss `V-INJ-01` hoặc `V-BND-01` | bị từ chối |
 | Port `tests/unit/test_gates.py` sang module mới | pass, trừ thay đổi mức đã khai báo |
 | Bootstrap cùng seed | cùng CI |
 | Dữ liệu mô phỏng có ICC | khoảng cluster rộng hơn Wilson |

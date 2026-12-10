@@ -29,7 +29,7 @@ from nie_core.llm.types import (
 )
 from nie_core.logging import redact
 from nie_core.writing import store
-from nie_core.writing.engine import WritingEngine
+from nie_core.writing.engine import ChapterHeld, WritingEngine
 
 logger = logging.getLogger("nie_runner")
 
@@ -111,6 +111,21 @@ def _finish(
         project = session.get(WritingProject, run.project_id)
         if project is not None:
             project.status = project_status.value
+        session.commit()
+
+
+def _hold(session_factory: sessionmaker[Session], run_id: uuid.UUID, held: ChapterHeld) -> None:
+    """Park the run until the owner decides what to do with the failed chapter."""
+    with session_factory() as session:
+        run = session.get(WritingRun, run_id)
+        if run is None:
+            return
+        run.status = RunStatus.WAITING_FOR_INPUT.value
+        run.held_chapter_json = {"number": held.number, **held.payload}
+        run.heartbeat_at = func.now()
+        project = session.get(WritingProject, run.project_id)
+        if project is not None:
+            project.status = WritingStatus.IDLE.value
         session.commit()
 
 
@@ -201,6 +216,9 @@ def execute_run(
                     WritingStatus.BUDGET_EXHAUSTED,
                     str(exc),
                 )
+                return
+            except ChapterHeld as held:
+                _hold(session_factory, run_id, held)
                 return
             except RunCancelled:
                 _finish(session_factory, run_id, RunStatus.CANCELLED, WritingStatus.IDLE)

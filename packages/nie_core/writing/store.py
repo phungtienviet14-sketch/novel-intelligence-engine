@@ -233,7 +233,7 @@ def add_decision(
     )
 
 
-def _clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
+def clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
     session.execute(
         delete(SceneDraft).where(
             SceneDraft.project_id == project_id, SceneDraft.chapter_number == number
@@ -313,9 +313,36 @@ def commit_chapter(
                 .where(CanonThread.id.in_(to_close))
                 .values(closed_chapter=number)
             )
-        _clear_drafts(session, project_id, number)
+        clear_drafts(session, project_id, number)
         session.commit()
         return True
     except Exception:
         session.rollback()
         raise
+
+
+def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None:
+    """Remove a committed chapter and everything it added to the canon.
+
+    Facts it introduced are deleted, threads it opened are deleted and threads it closed are
+    opened again, so the next attempt starts from the canon as it was before the chapter.
+    """
+    session.execute(
+        delete(CanonFact).where(
+            CanonFact.project_id == project_id, CanonFact.source_chapter == number
+        )
+    )
+    session.execute(
+        delete(CanonThread).where(
+            CanonThread.project_id == project_id, CanonThread.opened_chapter == number
+        )
+    )
+    session.execute(
+        update(CanonThread)
+        .where(CanonThread.project_id == project_id, CanonThread.closed_chapter == number)
+        .values(closed_chapter=None)
+    )
+    clear_drafts(session, project_id, number)
+    session.execute(
+        delete(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
+    )

@@ -14,6 +14,7 @@ from nie_core.schemas.writing import (
     ChapterItem,
     ChapterOut,
     DecisionOut,
+    HeldDecision,
     ProjectOut,
     RunCreate,
     RunOut,
@@ -64,6 +65,22 @@ def cancel_run(
     settings: Settings = Depends(get_settings_dep),
 ) -> RunOut:
     return service.cancel_run(session, project_id, stale_seconds=settings.run_stale_seconds)
+
+
+@router.post("/projects/{project_id}/runs/held", response_model=RunOut)
+def resolve_held(
+    project_id: uuid.UUID, body: HeldDecision, session: Session = Depends(get_session)
+) -> RunOut:
+    return service.resolve_held(session, project_id, body.action)
+
+
+@router.delete("/projects/{project_id}/chapters/{number}", status_code=204)
+def reject_chapter(
+    project_id: uuid.UUID,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> None:
+    service.reject_chapter(session, project_id, number)
 
 
 @router.get("/projects/{project_id}/chapters", response_model=list[ChapterItem])

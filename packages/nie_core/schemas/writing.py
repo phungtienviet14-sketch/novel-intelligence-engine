@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -42,6 +42,17 @@ class RunCreate(BaseModel):
     chapters: int = Field(ge=1, le=100_000, description="Write until this chapter number.")
 
 
+class HeldChapterOut(BaseModel):
+    number: int
+    title: str
+    body: str
+    issues: list[dict[str, Any]]
+
+
+class HeldDecision(BaseModel):
+    action: Literal["accept", "rewrite"]
+
+
 class RunOut(BaseModel):
     id: uuid.UUID
     status: str
@@ -51,6 +62,7 @@ class RunOut(BaseModel):
     heartbeat_at: datetime | None
     created_at: datetime
     finished_at: datetime | None
+    held_chapter: HeldChapterOut | None = None
 
 
 class ProjectOut(BaseModel):

@@ -21,7 +21,7 @@ from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.mock import MockLlm, default_responder, make_prose, task_of
 from nie_core.llm.types import BudgetExceeded
 from nie_core.writing import store
-from nie_core.writing.engine import MAX_REVISIONS, WritingEngine
+from nie_core.writing.engine import MAX_REVISIONS, ChapterHeld, WritingEngine
 
 
 def llm_settings(url: str, **kw) -> Settings:
@@ -174,29 +174,32 @@ def test_heavy_contradiction_triggers_rewrite_then_passes(engine, settings):
     assert not result.flags["accepted_with_flags"]
 
 
-def test_runs_out_of_rewrites_then_accepts_best_with_flags(engine, settings):
+def test_runs_out_of_rewrites_then_holds_the_chapter_out_of_canon(engine, settings):
     env = build(engine, settings, responder=counting_check(bad_checks=99))
-    result = env.engine.write_chapter(1)
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
+    flags = held.value.payload["flags"]
     assert env.mock.tasks("revise") == MAX_REVISIONS
-    assert result.flags["accepted_with_flags"] is True
-    assert result.flags["evaluations"] == MAX_REVISIONS + 1
-    assert any(i["code"] == "contradiction" for i in result.flags["issues"])
+    assert flags["evaluations"] == MAX_REVISIONS + 1
+    assert any(i["code"] == "contradiction" for i in flags["issues"])
+    assert count(env, Chapter) == 0 and count(env, CanonFact) == 0
     with env.sf() as s:
         kinds = set(s.scalars(select(DecisionLog.kind)))
-    assert {"revision", "accepted_with_flags"} <= kinds
+    assert {"revision", "chapter_held"} <= kinds
 
 
-def test_garbage_judge_output_never_stops_the_pipeline(engine, settings):
+def test_garbage_chapter_judge_blocks_the_chapter(engine, settings):
     def responder(model, messages):
         if task_of(messages) in {"pair", "pick_premise", "check"}:
             return "tôi không biết trả lời JSON"
         return default_responder(model, messages)
 
     env = build(engine, settings, responder=responder)
-    result = env.engine.write_chapter(1)
-    assert result.created
-    with env.sf() as s:
-        assert "format_fallback" in set(s.scalars(select(DecisionLog.kind)))
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
+    assert "judge_failed" in {i["code"] for i in held.value.payload["flags"]["issues"]}
+    assert env.mock.tasks("revise") == 0  # rewriting cannot fix a missing judge
+    assert count(env, Chapter) == 0 and count(env, CanonFact) == 0
 
 
 def test_canon_commit_is_atomic(engine, settings, monkeypatch):
@@ -205,7 +208,7 @@ def test_canon_commit_is_atomic(engine, settings, monkeypatch):
     def explode(*args, **kwargs):
         raise RuntimeError("disk on fire")
 
-    monkeypatch.setattr(store, "_clear_drafts", explode)
+    monkeypatch.setattr(store, "clear_drafts", explode)
     with pytest.raises(RuntimeError):
         env.engine.write_chapter(1)
     assert count(env, Chapter) == 0

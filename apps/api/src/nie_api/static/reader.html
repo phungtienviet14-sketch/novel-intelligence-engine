@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NIE — Đọc và theo dõi</title>
+<style>
+  :root { --bg:#faf8f4; --fg:#1d1b18; --muted:#6b6560; --line:#e2ddd5; --accent:#8a4b2a; --warn:#b3261e; --ok:#2f6b3a; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17150f; --fg:#ece7de; --muted:#9b948a; --line:#2c2921; --accent:#d9a27a; --warn:#f2877f; --ok:#7fc18b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.6 system-ui, "Segoe UI", sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 20px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  select, input, textarea, button { font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+  main { display:grid; grid-template-columns: 300px 1fr; min-height:calc(100vh - 56px); }
+  aside { border-right:1px solid var(--line); padding:16px; overflow:auto; }
+  article { padding:24px 32px; max-width:760px; }
+  .muted { color:var(--muted); font-size:14px; } .warn { color:var(--warn); } .ok { color:var(--ok); }
+  .stat { display:flex; justify-content:space-between; font-size:14px; padding:2px 0; }
+  .chap { display:flex; justify-content:space-between; gap:8px; padding:6px 8px; border-radius:6px; cursor:pointer; font-size:15px; }
+  .chap:hover, .chap.sel { background:var(--line); }
+  .bar { height:6px; background:var(--line); border-radius:3px; overflow:hidden; margin:6px 0 10px; }
+  .bar > div { height:100%; background:var(--accent); }
+  form.create { display:grid; gap:8px; padding:16px 20px; border-bottom:1px solid var(--line); max-width:640px; }
+  .text p { margin:0 0 1em; text-indent:1.5em; }
+  h2 { margin:20px 0 6px; font-size:14px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  .dec { font-size:13px; padding:3px 0; border-bottom:1px dotted var(--line); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Novel Intelligence Engine</h1>
+  <select id="proj" aria-label="Chọn truyện"></select>
+  <button id="btn-new">+ Truyện mới</button>
+  <span id="msg" class="muted"></span>
+</header>
+
+<form id="create" class="create" hidden>
+  <strong>Truyện tiên hiệp mới (để trống mục nào thì AI tự quyết)</strong>
+  <input name="title" placeholder="Tên truyện" required maxlength="300">
+  <textarea name="idea" rows="2" placeholder="Ý tưởng gốc (1-3 câu)"></textarea>
+  <input name="protagonist" placeholder="Nhân vật chính">
+  <input name="tone" placeholder="Tông giọng (u ám / hài hước / lạnh lùng ...)">
+  <input name="wants" placeholder="Điều muốn có">
+  <input name="avoids" placeholder="Điều muốn tránh">
+  <div><button class="primary" type="submit">Tạo</button> <button type="button" id="btn-cancel-create">Đóng</button></div>
+</form>
+
+<main>
+  <aside>
+    <div id="status"><span class="muted">Chưa có truyện nào. Bấm “Truyện mới”.</span></div>
+    <div id="controls" hidden>
+      <h2>Chạy tự động</h2>
+      <div style="display:flex; gap:6px">
+        <input id="target" type="number" min="1" max="100000" value="5" style="width:80px" aria-label="Viết đến chương">
+        <button class="primary" id="btn-run">Viết đến chương này</button>
+      </div>
+      <div style="margin-top:6px"><button id="btn-stop">Dừng lượt chạy</button></div>
+    </div>
+    <h2>Chương</h2>
+    <div id="chapters"></div>
+    <h2>Nhật ký quyết định</h2>
+    <div id="decisions"></div>
+  </aside>
+  <article>
+    <div id="reader"><p class="muted">Chọn một chương để đọc.</p></div>
+  </article>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let pid = null, openChapter = null, targetFor = null;
+
+async function api(path, options) {
+  const res = await fetch("/api/v1/writing" + path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.error && data.error.message) || res.statusText);
+  return data;
+}
+function say(text, cls) { const m = $("msg"); m.textContent = text || ""; m.className = cls || "muted"; }
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  Object.assign(e, props || {});
+  kids.forEach((k) => e.append(k));
+  return e;
+}
+
+async function loadProjects(selectId) {
+  const list = await api("/projects");
+  const sel = $("proj");
+  sel.replaceChildren(...list.map((p) => el("option", { value: p.id, textContent: p.title })));
+  if (list.length) { pid = selectId || pid || list[0].id; sel.value = pid; await refresh(); }
+}
+
+function statusRow(label, value, cls) {
+  return el("div", { className: "stat" }, el("span", { className: "muted", textContent: label }), el("span", { className: cls || "", textContent: value }));
+}
+const STATUS_VI = { created: "mới tạo", active: "đang viết", idle: "nghỉ", budget_exhausted: "hết ngân sách", failed: "lỗi",
+  queued: "đang chờ", running: "đang chạy", succeeded: "xong", cancelled: "đã dừng" };
+
+async function refresh() {
+  if (!pid) return;
+  try {
+    const p = await api("/projects/" + pid);
+    const pct = Math.min(100, (p.spent_usd / p.budget_usd) * 100 || 0);
+    const run = p.run;
+    const box = $("status");
+    box.replaceChildren(
+      statusRow("Trạng thái", STATUS_VI[p.status] || p.status, p.status === "failed" || p.status === "budget_exhausted" ? "warn" : p.status === "active" ? "ok" : ""),
+      statusRow("Chương đã viết", String(p.chapters_written)),
+      statusRow("Chương có cờ", String(p.flagged_chapters), p.flagged_chapters ? "warn" : ""),
+      statusRow("Tổng số từ", p.words_total.toLocaleString("vi-VN")),
+      statusRow("Chi phí", "$" + p.spent_usd.toFixed(4) + " / $" + p.budget_usd.toFixed(2)),
+      el("div", { className: "bar" }, el("div", { style: "width:" + pct + "%" })),
+      statusRow("Lượt chạy", run ? (STATUS_VI[run.status] || run.status) + " → ch." + run.target_chapters : "chưa có"),
+    );
+    if (p.source_chapters) {
+      box.append(
+        statusRow("Truyện gốc", p.source_chapters.toLocaleString("vi-VN") + " chương"),
+        statusRow("Đã đọc", p.source_read.toLocaleString("vi-VN") + " chương"),
+        statusRow("Viết tiếp từ", "chương " + p.first_chapter),
+      );
+    }
+    if (run && run.error) box.append(el("div", { className: "warn", textContent: run.error }));
+    if (targetFor !== pid) {
+      targetFor = pid;
+      $("target").value = p.first_chapter === 1 ? 5 : p.first_chapter + p.chapters_written;
+    }
+    $("controls").hidden = false;
+    const chapters = await api("/projects/" + pid + "/chapters");
+    $("chapters").replaceChildren(...chapters.map((c) => {
+      const row = el("div", { className: "chap" + (c.number === openChapter ? " sel" : "") },
+        el("span", { textContent: c.number + ". " + c.title }),
+        el("span", { className: "muted" + (c.accepted_with_flags ? " warn" : ""), textContent: c.word_count + " từ" + (c.accepted_with_flags ? " ⚑" : "") }));
+      row.onclick = () => readChapter(c.number);
+      return row;
+    }));
+    const decisions = await api("/projects/" + pid + "/decisions?limit=12");
+    $("decisions").replaceChildren(...decisions.map((d) => el("div", { className: "dec", textContent: (d.chapter_number ? "ch." + d.chapter_number + " · " : "") + d.kind + ": " + d.detail })));
+  } catch (e) { say(e.message, "warn"); }
+}
+
+async function readChapter(n) {
+  openChapter = n;
+  const c = await api("/projects/" + pid + "/chapters/" + n);
+  const box = el("div", { className: "text" }, el("h3", { textContent: "Chương " + c.number + ": " + c.title }));
+  c.body.split(/\n{2,}/).forEach((para) => box.append(el("p", { textContent: para })));
+  if (c.issues.length) {
+    box.append(el("h2", { textContent: "Cờ tự động" }));
+    c.issues.forEach((i) => box.append(el("div", { className: "dec " + (i.blocking ? "warn" : ""), textContent: i.code + ": " + i.detail })));
+  }
+  $("reader").replaceChildren(box);
+  window.scrollTo(0, 0);
+  refresh();
+}
+
+$("proj").onchange = (e) => { pid = e.target.value; openChapter = null; $("reader").replaceChildren(el("p", { className: "muted", textContent: "Chọn một chương để đọc." })); refresh(); };
+$("btn-new").onclick = () => { $("create").hidden = false; };
+$("btn-cancel-create").onclick = () => { $("create").hidden = true; };
+$("create").onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const brief = {};
+  ["idea", "protagonist", "tone", "wants", "avoids"].forEach((k) => { const v = (f.get(k) || "").trim(); if (v) brief[k] = v; });
+  try {
+    const p = await api("/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: f.get("title"), brief }) });
+    e.target.reset(); $("create").hidden = true; say("Đã tạo truyện.", "ok");
+    await loadProjects(p.id);
+  } catch (err) { say(err.message, "warn"); }
+};
+$("btn-run").onclick = async () => {
+  try {
+    await api("/projects/" + pid + "/runs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chapters: Number($("target").value) }) });
+    say("Đã xếp hàng. Worker sẽ tự viết.", "ok"); refresh();
+  } catch (err) { say(err.message, "warn"); }
+};
+$("btn-stop").onclick = async () => {
+  try { await api("/projects/" + pid + "/runs/cancel", { method: "POST" }); say("Đã yêu cầu dừng.", "ok"); refresh(); }
+  catch (err) { say(err.message, "warn"); }
+};
+
+loadProjects().catch((e) => say(e.message, "warn"));
+setInterval(refresh, 4000);
+</script>
+</body>
+</html>

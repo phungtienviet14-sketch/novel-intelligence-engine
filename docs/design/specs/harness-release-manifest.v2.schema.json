@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nie:schema:harness-release-manifest:v2",
+  "title": "NIE Harness Release Manifest v2",
+  "description": "Bất biến. release_id = sha256 của JSON canonical của manifest sau khi bỏ release_id và created_at. Evaluation suite và benchmark KHÔNG nằm ở đây mà ở experiment manifest.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "release_id",
+    "code_commit",
+    "code_dirty",
+    "module_api_version",
+    "db_schema_head",
+    "prompt_bundle_sha256",
+    "workflow_version",
+    "workflow_params",
+    "agent_contract_version",
+    "model_routing",
+    "decision",
+    "retrieval_config",
+    "memory_policy_version",
+    "extraction_schema_version",
+    "genre_profile_version",
+    "rights_policy_version",
+    "safety_policy_version",
+    "parent_release_id",
+    "change_level",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": { "const": "2.0" },
+    "release_id": { "$ref": "#/$defs/sha256" },
+    "code_commit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "code_dirty": { "type": "boolean" },
+    "module_api_version": { "$ref": "#/$defs/version" },
+    "db_schema_head": { "$ref": "#/$defs/version" },
+    "prompt_bundle_sha256": { "$ref": "#/$defs/sha256" },
+    "workflow_version": { "$ref": "#/$defs/version" },
+    "workflow_params": {
+      "type": "object",
+      "properties": {
+        "scene_candidates": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "max_revisions": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "plan_horizon_chapters": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "synthesis_checkpoint_every": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": { "type": ["string", "number", "integer", "boolean"] }
+    },
+    "agent_contract_version": { "$ref": "#/$defs/version" },
+    "model_routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "Planner",
+        "Writer",
+        "Editor",
+        "ContinuityReviewer",
+        "LiteraryReviewer",
+        "Extractor",
+        "HypothesisDesigner"
+      ],
+      "properties": {
+        "Planner": { "$ref": "#/$defs/route" },
+        "Writer": { "$ref": "#/$defs/route" },
+        "Editor": { "$ref": "#/$defs/route" },
+        "ContinuityReviewer": { "$ref": "#/$defs/route" },
+        "LiteraryReviewer": { "$ref": "#/$defs/route" },
+        "Extractor": { "$ref": "#/$defs/route" },
+        "HypothesisDesigner": { "$ref": "#/$defs/route" }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model", "rubric_version", "thresholds"],
+      "properties": {
+        "provider": { "enum": ["rules", "llm_json", "jev"] },
+        "model": { "type": ["string", "null"] },
+        "rubric_version": { "$ref": "#/$defs/version" },
+        "thresholds": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["accept_at", "escalate_below"],
+            "properties": {
+              "accept_at": { "type": "number", "minimum": 0, "maximum": 1 },
+              "escalate_below": { "type": "number", "minimum": 0, "maximum": 1 },
+              "shadow": { "type": "boolean" }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["provider"], "properties": { "provider": { "const": "jev" } } },
+          "then": { "properties": { "model": { "type": "string", "pattern": "^jev-[0-9]+\\.[0-9]+\\.[0-9]+$" } } }
+        }
+      ]
+    },
+    "retrieval_config": {
+      "type": "object",
+      "required": ["tier_token_budgets", "fts_config"],
+      "properties": {
+        "tier_token_budgets": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["T0", "T1", "T2", "T3", "T4", "T5"],
+          "properties": {
+            "T0": { "type": "integer", "minimum": 0 },
+            "T1": { "type": "integer", "minimum": 0 },
+            "T2": { "type": "integer", "minimum": 0 },
+            "T3": { "type": "integer", "minimum": 0 },
+            "T4": { "type": "integer", "minimum": 0 },
+            "T5": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "fts_config": { "type": "string", "minLength": 1 },
+        "use_vector": { "type": "boolean" }
+      }
+    },
+    "memory_policy_version": { "$ref": "#/$defs/version" },
+    "extraction_schema_version": { "$ref": "#/$defs/version" },
+    "genre_profile_version": { "$ref": "#/$defs/version" },
+    "rights_policy_version": { "$ref": "#/$defs/version" },
+    "safety_policy_version": { "$ref": "#/$defs/version" },
+    "parent_release_id": {
+      "oneOf": [{ "$ref": "#/$defs/sha256" }, { "type": "null" }]
+    },
+    "change_level": { "type": "integer", "minimum": 1, "maximum": 4 },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "version": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model", "params"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "params": {
+          "type": "object",
+          "required": ["max_output_tokens", "thinking"],
+          "properties": {
+            "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+            "max_output_tokens": { "type": "integer", "minimum": 1 },
+            "thinking": { "enum": ["enabled", "disabled"] },
+            "response_format": { "enum": ["text", "json_object"] }
+          }
+        }
+      }
+    }
+  }
+}

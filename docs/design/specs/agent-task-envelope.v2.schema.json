@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nie:schema:agent-task-envelope:v2",
+  "title": "NIE Agent Task Envelope v2",
+  "description": "Một task của một LLM role. Runtime tách khỏi mode. Envelope không cấp quyền: grant và egress do code kiểm lại.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "run_id",
+    "step_id",
+    "runtime",
+    "mode",
+    "role",
+    "project_id",
+    "objective",
+    "input_refs",
+    "output_schema",
+    "tool_grants",
+    "budget",
+    "versions",
+    "data_policy",
+    "idempotency_key",
+    "deadline",
+    "retry"
+  ],
+  "properties": {
+    "schema_version": { "const": "2.0" },
+    "task_id": { "$ref": "#/$defs/uuid" },
+    "run_id": { "$ref": "#/$defs/uuid" },
+    "step_id": { "$ref": "#/$defs/uuid" },
+    "parent_run_id": { "type": ["string", "null"], "format": "uuid" },
+    "runtime": { "enum": ["PRODUCTION", "EXPERIMENT", "EVALUATION"] },
+    "mode": { "enum": ["ORIGINAL_CREATION", "NOVEL_CONTINUATION", null] },
+    "role": {
+      "enum": [
+        "Planner",
+        "Writer",
+        "Editor",
+        "ContinuityReviewer",
+        "LiteraryReviewer",
+        "Extractor",
+        "HypothesisDesigner"
+      ]
+    },
+    "project_id": { "type": ["string", "null"], "format": "uuid" },
+    "branch_id": { "type": ["string", "null"], "format": "uuid" },
+    "snapshot": {
+      "description": "Snapshot canon mà task được phép đọc.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["branch_id", "seq"],
+      "properties": {
+        "branch_id": { "$ref": "#/$defs/uuid" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "position": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "objective": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "acceptance_criteria": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "input_refs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "ref", "trust"],
+        "properties": {
+          "kind": {
+            "enum": [
+              "context_pack",
+              "draft",
+              "source_passage",
+              "chapter_plan",
+              "findings",
+              "brief",
+              "artifact",
+              "benchmark_case",
+              "release",
+              "report"
+            ]
+          },
+          "ref": { "type": "string", "minLength": 1 },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "trust": { "enum": ["INSTRUCTION", "UNTRUSTED_DATA"] }
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tool_grants": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(source\\.read|canon\\.search|draft\\.create|canon\\.propose_delta|validator\\.run|experiment\\.write|benchmark\\.read:[A-Za-z0-9._-]+)$"
+      }
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_cost_usd", "budget_account_id", "max_output_tokens"],
+      "properties": {
+        "max_cost_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "budget_account_id": { "$ref": "#/$defs/uuid" },
+        "max_input_tokens": { "type": "integer", "minimum": 1 },
+        "max_output_tokens": { "type": "integer", "minimum": 1 },
+        "call_timeout_seconds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["release_id", "prompt_bundle_sha256", "workflow_version", "agent_contract_version", "prompt_template_id"],
+      "properties": {
+        "release_id": { "$ref": "#/$defs/sha256" },
+        "prompt_bundle_sha256": { "$ref": "#/$defs/sha256" },
+        "workflow_version": { "type": "string", "minLength": 1 },
+        "agent_contract_version": { "type": "string", "minLength": 1 },
+        "prompt_template_id": { "type": "string", "minLength": 1 },
+        "model": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider", "model", "params"],
+          "properties": {
+            "provider": { "type": "string", "minLength": 1 },
+            "model": { "type": "string", "minLength": 1 },
+            "params": { "type": "object" }
+          }
+        },
+        "rubric_version": { "type": ["string", "null"] }
+      }
+    },
+    "data_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["data_class", "external_processing_allowed", "allowed_providers"],
+      "properties": {
+        "data_class": {
+          "enum": [
+            "PUBLIC",
+            "OWNER_PRIVATE",
+            "UNPUBLISHED_DRAFT",
+            "LICENSED_SOURCE",
+            "UNVERIFIED_SOURCE",
+            "READER_PII",
+            "SECRET"
+          ]
+        },
+        "external_processing_allowed": { "type": "boolean" },
+        "allowed_providers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "source_revision_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/uuid" }
+        },
+        "rights_grant_ids": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/uuid" }
+        },
+        "rights_policy_version": { "type": "string" },
+        "safety_policy_version": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["data_class"],
+            "properties": { "data_class": { "enum": ["SECRET", "READER_PII", "UNVERIFIED_SOURCE"] } }
+          },
+          "then": {
+            "properties": {
+              "external_processing_allowed": { "const": false },
+              "allowed_providers": { "maxItems": 0 }
+            }
+          }
+        }
+      ]
+    },
+    "experiment": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["experiment_id", "trial_id", "arm"],
+      "properties": {
+        "experiment_id": { "$ref": "#/$defs/uuid" },
+        "trial_id": { "$ref": "#/$defs/uuid" },
+        "arm": { "enum": ["BASELINE", "CANDIDATE"] }
+      }
+    },
+    "idempotency_key": { "type": "string", "minLength": 16, "maxLength": 200 },
+    "deadline": { "type": "string", "format": "date-time" },
+    "retry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_attempts", "backoff", "retry_on"],
+      "properties": {
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 4 },
+        "backoff": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["initial_seconds", "multiplier", "max_seconds"],
+          "properties": {
+            "initial_seconds": { "type": "number", "exclusiveMinimum": 0 },
+            "multiplier": { "type": "number", "minimum": 1 },
+            "max_seconds": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "retry_on": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["PROVIDER_TIMEOUT", "RATE_LIMIT"] }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["role"],
+        "properties": { "role": { "not": { "const": "HypothesisDesigner" } } }
+      },
+      "then": {
+        "properties": {
+          "project_id": { "type": "string" },
+          "mode": { "enum": ["ORIGINAL_CREATION", "NOVEL_CONTINUATION"] }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["role"],
+        "properties": { "role": { "const": "HypothesisDesigner" } }
+      },
+      "then": {
+        "properties": { "runtime": { "const": "EXPERIMENT" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["runtime", "role"],
+        "properties": {
+          "runtime": { "enum": ["EXPERIMENT", "EVALUATION"] },
+          "role": { "not": { "const": "HypothesisDesigner" } }
+        }
+      },
+      "then": {
+        "required": ["experiment"],
+        "properties": { "experiment": { "type": "object" } }
+      }
+    },
+    {
+      "if": {
+        "required": ["runtime"],
+        "properties": { "runtime": { "const": "PRODUCTION" } }
+      },
+      "then": {
+        "properties": {
+          "experiment": { "type": "null" },
+          "tool_grants": {
+            "items": { "not": { "pattern": "^(experiment\\.write$|benchmark\\.read:)" } }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["runtime", "mode"],
+        "properties": {
+          "runtime": { "const": "PRODUCTION" },
+          "mode": { "const": "NOVEL_CONTINUATION" }
+        }
+      },
+      "then": {
+        "properties": {
+          "data_policy": {
+            "required": ["source_revision_ids", "rights_grant_ids"],
+            "properties": {
+              "source_revision_ids": { "minItems": 1 },
+              "rights_grant_ids": { "minItems": 1 }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

@@ -1,0 +1,123 @@
+name: nie
+
+x-app-build: &app-build
+  build:
+    context: .
+  image: nie-app:local
+
+x-app-env: &app-env
+  NIE_ENV: ${NIE_ENV:-dev}
+  NIE_LOG_LEVEL: ${NIE_LOG_LEVEL:-INFO}
+  NIE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
+  NIE_REDIS_URL: redis://redis:6379/0
+  NIE_DATA_ROOT: /app/data
+  NIE_MAX_LLM_CONCURRENCY: ${NIE_MAX_LLM_CONCURRENCY:-2}
+  NIE_MAX_DEEP_REASONING_JOBS: ${NIE_MAX_DEEP_REASONING_JOBS:-1}
+  NIE_MAX_EXTRACTION_WORKERS: ${NIE_MAX_EXTRACTION_WORKERS:-2}
+  NIE_MAX_PARSER_WORKERS: ${NIE_MAX_PARSER_WORKERS:-2}
+  NIE_MAX_ACTIVE_ANALYSIS_PROJECTS: ${NIE_MAX_ACTIVE_ANALYSIS_PROJECTS:-1}
+  NIE_LLM_PROVIDER: ${NIE_LLM_PROVIDER:-openai_compat}
+  NIE_LLM_API_KEY: ${NIE_LLM_API_KEY:-}
+  NIE_LLM_BASE_URL: ${NIE_LLM_BASE_URL:-https://api.deepseek.com}
+  NIE_LLM_MODEL_WRITER: ${NIE_LLM_MODEL_WRITER:-deepseek-flash}
+  NIE_LLM_MODEL_JUDGE: ${NIE_LLM_MODEL_JUDGE:-deepseek-v4-pro}
+  NIE_LLM_THINKING: ${NIE_LLM_THINKING:-disabled}
+  NIE_LLM_BUDGET_USD: ${NIE_LLM_BUDGET_USD:-5}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - effective_cache_size=1GB
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=128MB
+      - -c
+      - max_connections=60
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    shm_size: 256mb
+    mem_limit: 2560m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "192mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *app-build
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app-build
+    restart: unless-stopped
+    environment: *app-env
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./data:/app/data
+    mem_limit: 768m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  worker:
+    <<: *app-build
+    command: ["python", "-m", "nie_worker.main"]
+    restart: unless-stopped
+    # A stop request lets the run finish its current model call and re-queue itself.
+    stop_grace_period: 90s
+    environment: *app-env
+    volumes:
+      - ./data:/app/data
+    mem_limit: 2g
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

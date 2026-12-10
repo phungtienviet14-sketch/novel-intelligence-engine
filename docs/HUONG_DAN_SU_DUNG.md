@@ -1,0 +1,198 @@
+# Hướng dẫn sử dụng NIE: viết truyện tiên hiệp tự động
+
+Bạn tạo một truyện, nhập số chương, bấm một nút. Hệ thống tự nghĩ cốt truyện, viết, tự chấm, tự sửa và lưu chương. Không bước nào chờ bạn duyệt.
+
+> **Về ảnh chụp:** ảnh lấy từ một bản chạy thử với **dữ liệu minh họa viết tay**, không phải văn do DeepSeek viết. Các con số chi phí trong ảnh là số bịa để minh họa, **đừng dùng để ước tính**. Chương thật dài hơn nhiều (tối thiểu 1.500 từ).
+
+## 1. Chuẩn bị một lần
+
+Cần có Docker Desktop (đang mở) và một khóa API của DeepSeek còn số dư (tạo tại <https://platform.deepseek.com>).
+
+Vào thư mục dự án (mọi lệnh bên dưới đều chạy trong thư mục này):
+
+```powershell
+cd C:\Users\phung\Documents\novel-intelligence-engine
+```
+
+Mở file cấu hình:
+
+```powershell
+notepad .env
+```
+
+Điền khóa vào dòng `NIE_LLM_API_KEY=` rồi lưu. Nếu chưa có dòng đó thì thêm vào.
+
+**Đừng gửi khóa vào khung chat, đừng đưa file `.env` cho ai.**
+
+| Dòng trong `.env` | Ý nghĩa | Mặc định |
+|---|---|---|
+| `NIE_LLM_API_KEY` | Khóa DeepSeek | trống |
+| `NIE_LLM_BUDGET_USD` | Trần chi phí (USD) cho **tất cả truyện cộng lại**, tính dồn từ trước đến nay | `5` |
+| `NIE_LLM_PROVIDER` | `openai_compat` = viết thật; `mock` = chạy thử miễn phí | `openai_compat` |
+| `NIE_LLM_MODEL_WRITER` | Model viết | `deepseek-flash` |
+| `NIE_LLM_MODEL_JUDGE` | Model chấm (nên khác model viết) | `deepseek-v4-pro` |
+
+## 2. Khởi động
+
+```powershell
+docker compose up -d --build
+```
+
+Lần đầu tải và build lâu, các lần sau nhanh. Kiểm tra khóa đã được nhận chưa:
+
+```powershell
+(Invoke-RestMethod http://127.0.0.1:8000/api/v1/health).checks.models
+```
+
+| Kết quả | Nghĩa là |
+|---|---|
+| `ok` · `API key set, not verified until a run` | Đã có khóa. Khóa đúng hay sai chỉ biết khi chạy. |
+| `not_configured` · `NIE_LLM_API_KEY is empty` | Chưa điền khóa, hoặc điền xong chưa chạy lại `docker compose up -d`. |
+| `ok` · `mock provider…` | Đang ở chế độ chạy thử. |
+
+**Mỗi lần sửa `.env` phải chạy lại:**
+
+```powershell
+docker compose up -d
+```
+
+## 3. Mở trang đọc và theo dõi
+
+Mở trình duyệt vào <http://127.0.0.1:8000/reader>. Lần đầu trang còn trống:
+
+![Màn hình đầu tiên, chưa có truyện](images/01-man-hinh-dau.png)
+
+## 4. Tạo truyện
+
+Bấm **+ Truyện mới**. Chỉ **Tên truyện** là bắt buộc, mục nào để trống thì AI tự quyết.
+
+![Biểu mẫu tạo truyện mới](images/02-tao-truyen.png)
+
+| Ô (từ trên xuống) | Nên viết gì |
+|---|---|
+| Tên truyện | Tên hiển thị |
+| Ý tưởng gốc | 1–3 câu: tình huống mở đầu, điều khác lạ |
+| Nhân vật chính | Tên, tuổi, thân phận, tính cách |
+| Tông giọng | u ám, hài hước, lạnh lùng… |
+| Điều muốn có | Thứ bạn thích đọc |
+| Điều muốn tránh | Mô-típ bạn ghét |
+
+Bấm **Tạo**. Hiện chưa có chức năng sửa hay xóa truyện sau khi tạo, nên hãy xem lại trước.
+
+## 5. Cho hệ thống viết
+
+1. Ô số ở mục **Chạy tự động** là **viết đến chương số mấy** (không phải viết thêm mấy chương).
+2. Bấm **Viết đến chương này**.
+
+![Vừa bấm viết, lượt chạy đang chờ](images/03-bam-viet.png)
+
+**Lần đầu hãy nhập `1`.** Viết xong chương 1, xem dòng **Chi phí** và đọc thử, rồi mới quyết định viết tiếp. Chi phí mỗi chương chưa được đo bằng model thật.
+
+Trong lúc viết, trạng thái là **đang viết**. Trang tự cập nhật mỗi 4 giây. Bạn đóng trình duyệt thì máy vẫn viết tiếp.
+
+![Truyện đang được viết](images/06-dang-viet.png)
+
+- Một chương cần nhiều lệnh gọi AI nên có thể mất nhiều phút. Chương chỉ hiện ra khi đã viết xong cả chương. Chương đầu lâu hơn vì còn dựng cốt truyện.
+- Nhiều truyện cùng được đặt chạy thì sẽ viết lần lượt từng truyện.
+- **Viết tiếp:** nhập số lớn hơn (ví dụ đã có 5 chương, nhập `10`) rồi bấm nút. Chương đã có được giữ nguyên.
+- **Dừng:** bấm **Dừng lượt chạy**. Hệ thống dừng sau lệnh gọi AI đang dở.
+
+## 6. Đọc truyện
+
+Bấm vào một chương ở cột trái.
+
+![Đọc chương 1](images/04-doc-chuong.png)
+
+Cột trái cho biết:
+
+- **Chi phí:** đã dùng / trần. Số này tính theo giá giờ cao điểm, không trừ giảm giá cache, nên thường cao hơn hóa đơn thật.
+- **Nhật ký quyết định:** hệ thống đã chọn gì, sửa gì và vì sao.
+
+## 7. Chương có cờ ⚑
+
+Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt, hệ thống giữ bản tốt nhất, gắn cờ ⚑ rồi viết tiếp. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+
+![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
+
+| Mã | Ý nghĩa |
+|---|---|
+| `contradiction` | Mâu thuẫn với điều đã xảy ra |
+| `too_short` / `too_long` | Chương quá ngắn / quá dài |
+| `missing_scenes` / `short_scene` | Thiếu cảnh / cảnh quá ngắn |
+| `bad_ending` | Đoạn cuối bị cắt dở hoặc quá cụt |
+| `weak_hook` | Kết chương chưa gài móc |
+| `cliche_overuse` / `repetition` | Lạm dụng sáo ngữ / lặp cụm từ |
+| `placeholder` / `meta_text` | Lẫn ghi chú hoặc lời dẫn của AI |
+| `not_vietnamese` / `cjk_text` | Không phải tiếng Việt / lẫn chữ Hán |
+
+Các ngưỡng kiểm tra chưa được hiệu chỉnh bằng văn thật. Nếu chương nào cũng bị cờ, hoặc văn dở mà không bị cờ, hãy giữ lại vài chương làm mẫu để chỉnh ngưỡng.
+
+## 8. Khi gặp lỗi
+
+Khi trạng thái là **lỗi**, lý do hiện màu đỏ ngay dưới dòng **Lượt chạy**.
+
+![Lượt chạy lỗi vì chưa có khóa API](images/07-loi.png)
+
+Sửa xong thì bấm **Viết đến chương này** lần nữa. Phần đã viết không mất.
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| `Chưa đặt NIE_LLM_API_KEY` | Điền khóa vào `.env`, chạy `docker compose up -d` |
+| Lỗi HTTP 401 | Khóa sai |
+| Lỗi HTTP 402 | Tài khoản DeepSeek hết tiền, cần nạp thêm |
+| Trạng thái **hết ngân sách** | Tăng `NIE_LLM_BUDGET_USD`, chạy `docker compose up -d`, bấm viết lại |
+| Kẹt ở **đang chờ** | Có truyện khác đang viết, hoặc bộ viết chưa chạy: xem `docker compose ps` và nhật ký ở dưới |
+| Trang không mở được | Mở Docker Desktop rồi chạy `docker compose up -d` |
+
+Xem nhật ký của bộ viết:
+
+```powershell
+docker compose logs --tail 50 worker
+```
+
+Hệ thống có thể dừng vì hết ngân sách khi vẫn còn dư vài xu: nó từ chối lệnh gọi nào có nguy cơ vượt trần.
+
+## 9. Chạy thử không tốn tiền
+
+1. Trong `.env`, đặt `NIE_LLM_PROVIDER=mock`.
+2. Chạy `docker compose up -d`.
+3. Tạo một truyện **riêng** để thử và cho viết.
+
+Chữ viết ra là vô nghĩa, nhưng mọi bước đều chạy thật và chi phí là 0.
+
+Thử xong, đổi lại `NIE_LLM_PROVIDER=openai_compat`, chạy `docker compose up -d` và **tạo truyện mới**. Đừng viết tiếp truyện đã chạy thử, vì cốt truyện của nó là chữ vô nghĩa.
+
+## 10. Lấy truyện ra file văn bản
+
+Đổi `Tên truyện của bạn` cho đúng, rồi dán cả khối vào PowerShell 7. File được lưu ở thư mục Documents.
+
+```powershell
+$base = "http://127.0.0.1:8000/api/v1/writing/projects"
+$truyen = (Invoke-RestMethod $base) | Where-Object title -eq "Tên truyện của bạn"
+(Invoke-RestMethod "$base/$($truyen.id)/chapters") | ForEach-Object {
+  $c = Invoke-RestMethod "$base/$($truyen.id)/chapters/$($_.number)"
+  "Chương $($c.number): $($c.title)`n`n$($c.body)`n"
+} | Set-Content -Encoding utf8 "$HOME\Documents\truyen.txt"
+```
+
+## 11. Tắt, mở lại và sao lưu
+
+Tắt (dữ liệu vẫn còn):
+
+```powershell
+docker compose stop
+```
+
+Lệnh này có thể mất tới 90 giây để bộ viết dừng gọn. Mở lại bằng `docker compose up -d`; lượt đang viết dở sẽ tự chạy tiếp.
+
+Sao lưu toàn bộ truyện (chạy lần lượt hai lệnh):
+
+```powershell
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" -f /tmp/nie.dump'
+```
+
+```powershell
+docker compose cp postgres:/tmp/nie.dump "$HOME\Documents\nie-backup.dump"
+```
+
+**Cảnh báo:** đừng chạy `docker compose down -v`. Tùy chọn `-v` xóa sạch toàn bộ truyện đã viết.

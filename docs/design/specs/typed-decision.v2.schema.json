@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nie:schema:typed-decision:v2",
+  "title": "NIE Provider-neutral Typed Decision v2",
+  "description": "Giá trị trả về của DecisionProvider.decide. Hợp schema KHÔNG có nghĩa là đúng. Abstain do NIE tính.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "decision_id",
+    "task_id",
+    "question_id",
+    "rubric_version",
+    "input_sha256",
+    "provider",
+    "model_version",
+    "outcome",
+    "probabilities",
+    "confidence",
+    "confidence_kind",
+    "shadow"
+  ],
+  "properties": {
+    "schema_version": { "const": "2.0" },
+    "decision_id": { "type": "string", "format": "uuid" },
+    "task_id": { "type": "string", "format": "uuid" },
+    "question_id": { "type": "string", "minLength": 1 },
+    "rubric_version": { "type": "string", "minLength": 1 },
+    "input_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "provider": { "enum": ["rules", "llm_json", "jev"] },
+    "model_version": { "type": "string", "minLength": 1 },
+    "outcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "choice" },
+            "value": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value"],
+          "properties": {
+            "type": { "const": "boolean" },
+            "value": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value", "scale"],
+          "properties": {
+            "type": { "const": "score" },
+            "value": { "type": "number" },
+            "scale": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["min", "max"],
+              "properties": {
+                "min": { "type": "number" },
+                "max": { "type": "number" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "value", "reason"],
+          "properties": {
+            "type": { "const": "abstain" },
+            "value": { "type": "null" },
+            "reason": {
+              "enum": [
+                "LOW_CONFIDENCE",
+                "MODEL_ABSTAINED",
+                "NO_RULE_MATCH",
+                "UNCALIBRATED",
+                "INPUT_TRUNCATED",
+                "VERSION_MISMATCH",
+                "PROVIDER_ERROR",
+                "INVALID_SCHEMA",
+                "TASK_NOT_ALLOWED",
+                "POLICY_DENIED",
+                "BUDGET_EXHAUSTED"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "probabilities": {
+      "type": ["object", "null"],
+      "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 }
+    },
+    "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+    "confidence_kind": {
+      "description": "CONCENTRATION: độ tập trung phân phối (ví dụ Jev), không phải xác suất đúng. SELF_REPORTED: LLM tự khai. NONE: không có.",
+      "enum": ["CONCENTRATION", "SELF_REPORTED", "NONE"]
+    },
+    "calibration_profile": { "type": ["string", "null"] },
+    "shadow": { "type": "boolean" },
+    "rationale_ref": { "type": ["string", "null"] }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["provider"], "properties": { "provider": { "const": "jev" } } },
+      "then": { "properties": { "model_version": { "pattern": "^jev-[0-9]+\\.[0-9]+\\.[0-9]+$" } } }
+    },
+    {
+      "if": { "required": ["confidence_kind"], "properties": { "confidence_kind": { "const": "NONE" } } },
+      "then": { "properties": { "confidence": { "type": "null" } } }
+    }
+  ]
+}

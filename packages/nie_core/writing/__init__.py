@@ -1,0 +1,1 @@
+"""Autonomous novel-writing pipeline."""

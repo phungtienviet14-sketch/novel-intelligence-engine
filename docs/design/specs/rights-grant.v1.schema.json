@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nie:schema:rights-grant:v1",
+  "title": "NIE Rights Grant v1",
+  "description": "Một dòng rights_grants. Là ghi nhận lời cam đoan của chủ sở hữu, không phải bằng chứng pháp lý. Trạng thái quyền được suy ra, không lưu ở đây.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "project_id",
+    "source_revision_id",
+    "basis",
+    "permitted_ops",
+    "allowed_providers",
+    "attestation_text",
+    "evidence_ref",
+    "territory",
+    "effective_from",
+    "expires_at",
+    "revoked_at",
+    "created_by"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "id": { "type": "string", "format": "uuid" },
+    "project_id": { "type": "string", "format": "uuid" },
+    "source_revision_id": { "type": ["string", "null"], "format": "uuid" },
+    "basis": {
+      "enum": ["OWN_WORK", "LICENSE", "PUBLIC_DOMAIN", "WRITTEN_PERMISSION", "RESEARCH_EXCEPTION", "NONE"]
+    },
+    "permitted_ops": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": ["INGEST", "ANALYZE", "EXTERNAL_PROCESSING", "DERIVATIVE_GENERATION", "EXPORT", "BENCHMARK_USE"]
+      }
+    },
+    "allowed_providers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "attestation_text": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "evidence_ref": { "type": ["string", "null"], "maxLength": 1000 },
+    "territory": { "type": ["string", "null"], "maxLength": 200 },
+    "effective_from": { "type": "string", "format": "date-time" },
+    "expires_at": { "type": ["string", "null"], "format": "date-time" },
+    "revoked_at": { "type": ["string", "null"], "format": "date-time" },
+    "created_by": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["permitted_ops"],
+        "properties": { "permitted_ops": { "contains": { "const": "EXTERNAL_PROCESSING" } } }
+      },
+      "then": { "properties": { "allowed_providers": { "minItems": 1 } } }
+    },
+    {
+      "if": { "required": ["basis"], "properties": { "basis": { "const": "NONE" } } },
+      "then": {
+        "properties": {
+          "permitted_ops": { "maxItems": 0 },
+          "allowed_providers": { "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "if": { "required": ["basis"], "properties": { "basis": { "const": "RESEARCH_EXCEPTION" } } },
+      "then": {
+        "properties": {
+          "permitted_ops": { "items": { "enum": ["INGEST", "ANALYZE", "EXTERNAL_PROCESSING"] } }
+        }
+      }
+    },
+    {
+      "if": { "required": ["basis"], "properties": { "basis": { "enum": ["LICENSE", "WRITTEN_PERMISSION"] } } },
+      "then": { "properties": { "evidence_ref": { "type": "string", "minLength": 1 } } }
+    }
+  ]
+}

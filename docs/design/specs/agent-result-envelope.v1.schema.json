@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nie:schema:agent-result-envelope:v1",
+  "title": "NIE Agent Result Envelope v1",
+  "description": "Kết quả của một task. Side effect chỉ là đề xuất; code quyết định có thực thi hay không.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "task_id", "status", "error_code", "output", "warnings", "usage"],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "task_id": { "$ref": "#/$defs/uuid" },
+    "status": { "enum": ["SUCCESS", "PARTIAL", "NEEDS_INPUT", "FAILED"] },
+    "error_code": {
+      "enum": [
+        "PROVIDER_TIMEOUT",
+        "RATE_LIMIT",
+        "INVALID_SCHEMA",
+        "SEMANTIC_INVALID",
+        "RETRIEVAL_INSUFFICIENT",
+        "BUDGET_EXHAUSTED",
+        "RIGHTS_DENIED",
+        "NEEDS_USER_INPUT",
+        "INTERNAL_DEFECT",
+        null
+      ]
+    },
+    "error_detail": {
+      "description": "Mã và id kỹ thuật. Không chứa prompt, đoạn văn nguồn hay key.",
+      "type": ["string", "null"],
+      "maxLength": 2000
+    },
+    "output": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["schema_id", "schema_version", "artifact_sha256"],
+      "properties": {
+        "schema_id": { "type": "string", "minLength": 1 },
+        "schema_version": { "type": "string", "minLength": 1 },
+        "artifact_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "needs_input": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["question_id", "question"],
+        "properties": {
+          "question_id": { "type": "string", "minLength": 1 },
+          "question": { "type": "string", "minLength": 1 },
+          "options": { "type": "array", "items": { "type": "string" } },
+          "blocking": { "type": "boolean" }
+        }
+      }
+    },
+    "evidence_refs": {
+      "description": "Span trích dẫn. Chỉ được tin sau khi code tìm thấy nguyên văn (ADR-021).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["quote_sha256"],
+        "properties": {
+          "passage_id": { "type": ["string", "null"], "format": "uuid" },
+          "draft_id": { "type": ["string", "null"], "format": "uuid" },
+          "char_start": { "type": "integer", "minimum": 0 },
+          "char_end": { "type": "integer", "minimum": 0 },
+          "quote_sha256": { "$ref": "#/$defs/sha256" },
+          "verified_by_code": { "type": "boolean" }
+        },
+        "oneOf": [
+          { "required": ["passage_id"], "properties": { "passage_id": { "type": "string" } } },
+          { "required": ["draft_id"], "properties": { "draft_id": { "type": "string" } } }
+        ]
+      }
+    },
+    "assumptions": { "type": "array", "items": { "type": "string" } },
+    "uncertainties": { "type": "array", "items": { "type": "string" } },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "proposed_side_effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "payload_artifact_sha256"],
+        "properties": {
+          "type": { "enum": ["draft.create", "canon.propose_delta", "experiment.write"] },
+          "payload_artifact_sha256": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_invocation_ids", "cost_usd"],
+      "properties": {
+        "model_invocation_ids": { "type": "array", "items": { "$ref": "#/$defs/uuid" } },
+        "cost_usd": { "type": "number", "minimum": 0 },
+        "tokens_in_hit": { "type": "integer", "minimum": 0 },
+        "tokens_in_miss": { "type": "integer", "minimum": 0 },
+        "tokens_out": { "type": "integer", "minimum": 0 },
+        "latency_ms": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["status"], "properties": { "status": { "const": "SUCCESS" } } },
+      "then": {
+        "properties": {
+          "error_code": { "type": "null" },
+          "output": { "type": "object" }
+        }
+      }
+    },
+    {
+      "if": { "required": ["status"], "properties": { "status": { "const": "PARTIAL" } } },
+      "then": {
+        "properties": {
+          "output": { "type": "object" },
+          "warnings": { "minItems": 1 }
+        }
+      }
+    },
+    {
+      "if": { "required": ["status"], "properties": { "status": { "const": "NEEDS_INPUT" } } },
+      "then": {
+        "required": ["needs_input"],
+        "properties": {
+          "error_code": { "const": "NEEDS_USER_INPUT" },
+          "needs_input": { "minItems": 1 }
+        }
+      }
+    },
+    {
+      "if": { "required": ["status"], "properties": { "status": { "const": "FAILED" } } },
+      "then": {
+        "properties": {
+          "error_code": { "type": "string" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

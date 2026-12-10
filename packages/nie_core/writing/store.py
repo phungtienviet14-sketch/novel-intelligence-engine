@@ -1,0 +1,321 @@
+"""Persistence for the writing pipeline.
+
+Functions take a Session and do not commit, except ``commit_chapter`` which is the one
+atomic canon commit.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from nie_core.db.models import (
+    CanonFact,
+    CanonThread,
+    Chapter,
+    ChapterPlan,
+    DecisionLog,
+    SceneDraft,
+    SourceChapter,
+    WritingProject,
+)
+from nie_core.writing.text import words
+
+SOURCE_TAIL_CHARS = 2500
+DEFAULT_SCENE_LENGTH = "800-1200"  # words asked of the writer for one scene
+MAX_FACTS_PER_CHAPTER = 30
+MAX_THREADS_PER_CHAPTER = 10
+MAX_THREADS_IN_PROMPT = 60
+MIN_CLOSE_MATCH_CHARS = 8
+
+
+@dataclass(frozen=True, slots=True)
+class Canon:
+    summaries: list[tuple[int, str]]
+    facts: list[str]
+    threads: list[str]
+    tail: str
+    scene_length: str = DEFAULT_SCENE_LENGTH
+
+
+def scene_length_for(chapter_words: float) -> str:
+    """A scene target that keeps a continuation near the book's own chapter length.
+
+    A chapter has 3-4 scenes and the writer overshoots, hence a quarter of the chapter.
+    """
+    low = min(900, max(400, round(chapter_words / 400) * 100))
+    return f"{low}-{low + 200}"
+
+
+def _clean_list(items: Any, limit: int, max_len: int = 400) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            out.append(item.strip()[:max_len])
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _same_thread(closed: str, thread: str) -> bool:
+    """Exact (case-insensitive) match, or one contains the other when long enough.
+
+    The length floor stops a stray word such as "bí" from closing every open thread.
+    """
+    a, b = closed.casefold(), thread.casefold()
+    if a == b:
+        return True
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    return len(shorter) >= MIN_CLOSE_MATCH_CHARS and shorter in longer
+
+
+def canon_snapshot(
+    session: Session,
+    project_id: uuid.UUID,
+    upto: int,
+    *,
+    max_summaries: int = 25,
+    max_facts: int = 120,
+    max_threads: int = MAX_THREADS_IN_PROMPT,
+) -> Canon:
+    rows = session.execute(
+        select(Chapter.number, Chapter.summary)
+        .where(Chapter.project_id == project_id, Chapter.number < upto)
+        .order_by(Chapter.number.desc())
+        .limit(max_summaries)
+    ).all()
+    facts = session.scalars(
+        select(CanonFact.fact)
+        .where(CanonFact.project_id == project_id, CanonFact.source_chapter < upto)
+        .order_by(CanonFact.source_chapter.desc(), CanonFact.created_at.desc())
+        .limit(max_facts)
+    ).all()
+    threads = session.scalars(
+        select(CanonThread.thread)
+        .where(
+            CanonThread.project_id == project_id,
+            CanonThread.closed_chapter.is_(None),
+            CanonThread.opened_chapter < upto,
+        )
+        .order_by(CanonThread.opened_chapter.desc(), CanonThread.created_at.desc(), CanonThread.id)
+        .limit(max_threads)
+    ).all()
+    tail = session.scalar(
+        select(Chapter.body)
+        .where(Chapter.project_id == project_id, Chapter.number < upto)
+        .order_by(Chapter.number.desc())
+        .limit(1)
+    )
+    summaries = [(r[0], r[1]) for r in reversed(rows)]
+    ending = (tail or "")[-800:]
+    scene_length = DEFAULT_SCENE_LENGTH
+    project = session.get(WritingProject, project_id)
+    if project is not None and project.source_revision_id is not None:
+        recent = (
+            select(SourceChapter.word_count)
+            .where(SourceChapter.revision_id == project.source_revision_id)
+            .order_by(SourceChapter.number.desc())
+            .limit(100)
+            .subquery()
+        )
+        average = session.scalar(select(func.avg(recent.c.word_count)))
+        scene_length = scene_length_for(float(average or 0))
+        # A continuation: the last chapters of the book come before the first written one.
+        room = max_summaries - len(summaries)
+        if room > 0:
+            saved = (project.chosen_premise_json or {}).get("source_summaries") or []
+            earlier = [(int(n), str(s)) for n, s in saved if int(n) < upto]
+            summaries = earlier[-room:] + summaries
+        if not tail:
+            last = session.scalar(
+                select(SourceChapter.body)
+                .where(SourceChapter.revision_id == project.source_revision_id)
+                .order_by(SourceChapter.number.desc())
+                .limit(1)
+            )
+            ending = (last or "")[-SOURCE_TAIL_CHARS:]
+    return Canon(
+        summaries=summaries,
+        facts=list(reversed(facts)),
+        threads=list(reversed(threads)),
+        tail=ending,
+        scene_length=scene_length,
+    )
+
+
+def get_chapter(session: Session, project_id: uuid.UUID, number: int) -> Chapter | None:
+    return session.scalar(
+        select(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
+    )
+
+
+def load_plan(session: Session, project_id: uuid.UUID, number: int) -> dict[str, Any] | None:
+    row = session.scalar(
+        select(ChapterPlan).where(
+            ChapterPlan.project_id == project_id, ChapterPlan.number == number
+        )
+    )
+    if row is None:
+        return None
+    return {
+        "number": row.number,
+        "title": row.title,
+        "purpose": row.purpose,
+        "scenes": row.scenes_json,
+        "ending_hook": row.ending_hook,
+        "state_change": row.state_change,
+    }
+
+
+def last_plan_number(session: Session, project_id: uuid.UUID) -> int:
+    return int(
+        session.scalar(
+            select(func.coalesce(func.max(ChapterPlan.number), 0)).where(
+                ChapterPlan.project_id == project_id
+            )
+        )
+        or 0
+    )
+
+
+def save_plans(session: Session, project_id: uuid.UUID, chapters: list[dict[str, Any]]) -> None:
+    for ch in chapters:
+        session.execute(
+            pg_insert(ChapterPlan)
+            .values(
+                project_id=project_id,
+                number=ch["number"],
+                title=ch["title"],
+                purpose=ch["purpose"],
+                scenes_json=ch["scenes"],
+                ending_hook=ch["ending_hook"],
+                state_change=ch["state_change"],
+            )
+            .on_conflict_do_nothing(index_elements=["project_id", "number"])
+        )
+
+
+def scene_drafts(session: Session, project_id: uuid.UUID, number: int) -> dict[int, str]:
+    rows = session.execute(
+        select(SceneDraft.scene_index, SceneDraft.text).where(
+            SceneDraft.project_id == project_id, SceneDraft.chapter_number == number
+        )
+    ).all()
+    return {r[0]: r[1] for r in rows}
+
+
+def save_scene_draft(
+    session: Session, project_id: uuid.UUID, number: int, index: int, text: str
+) -> None:
+    stmt = pg_insert(SceneDraft).values(
+        project_id=project_id, chapter_number=number, scene_index=index, text=text
+    )
+    session.execute(
+        stmt.on_conflict_do_update(
+            index_elements=["project_id", "chapter_number", "scene_index"],
+            set_={"text": stmt.excluded.text},
+        )
+    )
+
+
+def add_decision(
+    session: Session, project_id: uuid.UUID, kind: str, detail: str, chapter: int | None = None
+) -> None:
+    session.add(
+        DecisionLog(project_id=project_id, chapter_number=chapter, kind=kind[:40], detail=detail)
+    )
+
+
+def _clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
+    session.execute(
+        delete(SceneDraft).where(
+            SceneDraft.project_id == project_id, SceneDraft.chapter_number == number
+        )
+    )
+
+
+def commit_chapter(
+    session: Session,
+    *,
+    project_id: uuid.UUID,
+    number: int,
+    title: str,
+    body: str,
+    summary: str,
+    facts: Any,
+    threads_opened: Any,
+    threads_closed: Any,
+    flags: dict[str, Any],
+) -> bool:
+    """Atomically store the chapter, its canon deltas and clear its drafts.
+
+    Idempotent: returns False (and changes nothing) when the chapter already exists.
+    Any failure rolls the whole commit back.
+    """
+    try:
+        inserted = session.execute(
+            pg_insert(Chapter)
+            .values(
+                project_id=project_id,
+                number=number,
+                title=title[:300],
+                body=body,
+                word_count=len(words(body)),
+                summary=summary,
+                flags_json=flags,
+            )
+            .on_conflict_do_nothing(index_elements=["project_id", "number"])
+            .returning(Chapter.id)
+        ).scalar_one_or_none()
+        if inserted is None:
+            session.rollback()
+            return False
+
+        known = {
+            f.lower()
+            for f in session.scalars(
+                select(CanonFact.fact).where(CanonFact.project_id == project_id)
+            )
+        }
+        for fact in _clean_list(facts, MAX_FACTS_PER_CHAPTER):
+            if fact.lower() not in known:
+                known.add(fact.lower())
+                session.add(CanonFact(project_id=project_id, fact=fact, source_chapter=number))
+        # Threads that were open before this chapter; only these can be closed by it.
+        open_threads = session.execute(
+            select(CanonThread.id, CanonThread.thread).where(
+                CanonThread.project_id == project_id, CanonThread.closed_chapter.is_(None)
+            )
+        ).all()
+        open_keys = {text.casefold() for _, text in open_threads}
+        for thread in _clean_list(threads_opened, MAX_THREADS_PER_CHAPTER):
+            if thread.casefold() not in open_keys:  # the model often re-announces a thread
+                open_keys.add(thread.casefold())
+                session.add(
+                    CanonThread(project_id=project_id, thread=thread, opened_chapter=number)
+                )
+        to_close = {
+            thread_id
+            for closed in _clean_list(threads_closed, MAX_THREADS_PER_CHAPTER)
+            for thread_id, text in open_threads
+            if _same_thread(closed, text)
+        }
+        if to_close:
+            session.execute(
+                update(CanonThread)
+                .where(CanonThread.id.in_(to_close))
+                .values(closed_chapter=number)
+            )
+        _clear_drafts(session, project_id, number)
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        raise

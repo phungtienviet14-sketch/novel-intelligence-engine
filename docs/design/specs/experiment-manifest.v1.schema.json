@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:nie:schema:experiment-manifest:v1",
+  "title": "NIE Experiment Manifest v1",
+  "description": "Đóng băng trước trial đầu tiên. Candidate không sửa được. Ghim evaluator, benchmark, gate, cỡ mẫu và quy tắc dừng.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "experiment_id",
+    "hypothesis_id",
+    "hypothesis",
+    "candidate_id",
+    "baseline_release_id",
+    "candidate_release_id",
+    "change_level",
+    "changed_axes",
+    "evaluation_suite",
+    "benchmark",
+    "evaluators",
+    "sampling",
+    "stopping_rule",
+    "metrics",
+    "gates",
+    "budget",
+    "created_by",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "experiment_id": { "$ref": "#/$defs/uuid" },
+    "hypothesis_id": { "$ref": "#/$defs/uuid" },
+    "hypothesis": { "type": "string", "minLength": 1, "maxLength": 4000 },
+    "candidate_id": { "$ref": "#/$defs/uuid" },
+    "baseline_release_id": { "$ref": "#/$defs/sha256" },
+    "candidate_release_id": { "$ref": "#/$defs/sha256" },
+    "change_level": { "type": "integer", "minimum": 1, "maximum": 4 },
+    "changed_axes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "prompt_bundle_sha256",
+          "workflow_params",
+          "retrieval_config",
+          "model_routing",
+          "memory_policy_version",
+          "decision_thresholds"
+        ]
+      }
+    },
+    "evaluation_suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "benchmark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dataset_id", "version", "splits"],
+      "properties": {
+        "dataset_id": { "$ref": "#/$defs/uuid" },
+        "version": { "type": "string", "minLength": 1 },
+        "splits": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["DEV", "VALIDATION", "HOLDOUT"] }
+        },
+        "case_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "evaluators": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["evaluator_id", "version", "layer"],
+        "properties": {
+          "evaluator_id": { "type": "string", "minLength": 1 },
+          "version": { "type": "string", "minLength": 1 },
+          "layer": { "enum": ["A_DETERMINISTIC", "B_AI_JUDGE", "C_HUMAN", "D_DECISION"] },
+          "provider": { "type": ["string", "null"] },
+          "model": { "type": ["string", "null"] },
+          "prompt_bundle_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
+          "calibration_ref": { "type": ["string", "null"] }
+        },
+        "allOf": [
+          {
+            "if": { "required": ["layer"], "properties": { "layer": { "const": "B_AI_JUDGE" } } },
+            "then": {
+              "required": ["provider", "model", "prompt_bundle_sha256"],
+              "properties": {
+                "provider": { "type": "string" },
+                "model": { "type": "string" },
+                "prompt_bundle_sha256": { "type": "string" }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "sampling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paired", "order", "seeds", "trials_per_case", "length_control"],
+      "properties": {
+        "paired": { "const": true },
+        "order": { "enum": ["BOTH_ORDERS", "RANDOMIZED"] },
+        "seeds": { "type": "array", "minItems": 1, "items": { "type": "integer" } },
+        "trials_per_case": { "type": "integer", "minimum": 1 },
+        "length_control": { "type": "boolean" },
+        "strata": { "type": "array", "items": { "enum": ["mode", "genre", "difficulty"] } }
+      }
+    },
+    "stopping_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "max_pairs"],
+      "properties": {
+        "type": { "const": "FIXED_N" },
+        "max_pairs": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "direction", "primary"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "direction": { "enum": ["HIGHER_IS_BETTER", "LOWER_IS_BETTER"] },
+          "primary": { "type": "boolean" },
+          "margin": { "type": ["number", "null"] }
+        }
+      }
+    },
+    "gates": {
+      "description": "Ngưỡng cụ thể của từng gate; mặc định theo hợp đồng thiết kế, chủ sở hữu chỉnh được, candidate không chỉnh được. G0 và G1 luôn bắt buộc.",
+      "type": "array",
+      "minItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["gate", "params"],
+        "properties": {
+          "gate": { "enum": ["G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7"] },
+          "params": { "type": "object", "additionalProperties": { "type": ["number", "integer", "boolean", "string"] } }
+        }
+      },
+      "allOf": [
+        { "contains": { "type": "object", "properties": { "gate": { "const": "G0" } }, "required": ["gate"] } },
+        { "contains": { "type": "object", "properties": { "gate": { "const": "G1" } }, "required": ["gate"] } }
+      ]
+    },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_cost_usd", "experiment_account_id"],
+      "properties": {
+        "max_cost_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "experiment_account_id": { "$ref": "#/$defs/uuid" },
+        "evaluation_account_id": { "type": ["string", "null"], "format": "uuid" },
+        "off_peak_only": { "type": "boolean" }
+      }
+    },
+    "holdout": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["holdout_version", "evaluation_index"],
+      "properties": {
+        "holdout_version": { "type": "string", "minLength": 1 },
+        "evaluation_index": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "human_protocol": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["claim", "min_judgments", "min_readers", "blind"],
+      "properties": {
+        "claim": { "enum": ["NON_INFERIORITY_ONLY", "SUPERIORITY"] },
+        "min_judgments": { "type": "integer", "minimum": 40 },
+        "min_readers": { "type": "integer", "minimum": 1 },
+        "blind": { "const": true }
+      },
+      "allOf": [
+        {
+          "if": { "required": ["claim"], "properties": { "claim": { "const": "SUPERIORITY" } } },
+          "then": {
+            "properties": {
+              "min_judgments": { "minimum": 200 },
+              "min_readers": { "minimum": 8 }
+            }
+          }
+        }
+      ]
+    },
+    "created_by": { "type": "string", "minLength": 1 },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": ["benchmark"],
+        "properties": {
+          "benchmark": {
+            "required": ["splits"],
+            "properties": { "splits": { "contains": { "const": "HOLDOUT" } } }
+          }
+        }
+      },
+      "then": {
+        "required": ["holdout"],
+        "properties": { "holdout": { "type": "object" } }
+      }
+    }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+  }
+}

@@ -1,0 +1,508 @@
+"""Autonomous writing engine: bible -> plan -> scenes -> automatic gates -> atomic commit.
+
+No human review step exists. When revision attempts run out, the best version is accepted
+and flagged in ``chapters.flags_json`` and in the decision log.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import uuid
+from dataclasses import dataclass
+from typing import Any
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from nie_core.db.models import WritingProject
+from nie_core.llm.budget import BudgetedLlm
+from nie_core.llm.types import LlmFormatError
+from nie_core.logging import redact
+from nie_core.source.study import SourceStudy
+from nie_core.writing import store
+from nie_core.writing.gates import GateConfig, Issue, hard_checks, metrics, words
+from nie_core.writing.jsonutil import extract_json
+from nie_core.writing.prompts import (
+    TEXT_CLOSE,
+    TEXT_OPEN,
+    bible_messages,
+    brief_text,
+    check_messages,
+    edit_messages,
+    pair_messages,
+    pick_messages,
+    plan_messages,
+    premises_messages,
+    revise_messages,
+    scene_messages,
+)
+from nie_core.writing.text import ends_cleanly
+
+logger = logging.getLogger("nie_writing")
+
+MAX_REVISIONS = 2
+# Ceilings, not targets: a Vietnamese scene of ~1200 words needs well over 3000 tokens, and a
+# whole rewritten chapter several times that. Too low a ceiling silently truncates the text.
+SCENE_MAX_TOKENS = 4000
+PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
+REVISE_MAX_TOKENS = 12000
+
+
+@dataclass(frozen=True, slots=True)
+class ChapterResult:
+    number: int
+    words: int
+    created: bool
+    flags: dict[str, Any]
+
+
+@dataclass(slots=True)
+class _Best:
+    score: int
+    body: str
+    issues: list[Issue]
+    check: dict[str, Any]
+
+
+def normalize_plan(data: dict[str, Any], first: int) -> list[dict[str, Any]]:
+    raw = data.get("chapters")
+    if not isinstance(raw, list):
+        raise LlmFormatError("kế hoạch không có danh sách chương")
+    out: list[dict[str, Any]] = []
+    for ch in raw:
+        if not isinstance(ch, dict):
+            continue
+        scenes = [
+            {
+                "goal": str(s.get("goal", "")),
+                "conflict": str(s.get("conflict", "")),
+                "turn": str(s.get("turn", "")),
+            }
+            for s in ch.get("scenes") or []
+            if isinstance(s, dict)
+        ]
+        if len(scenes) < 2:
+            continue
+        number = first + len(out)
+        out.append(
+            {
+                "number": number,
+                "title": str(ch.get("title") or f"Chương {number}")[:300],
+                "purpose": str(ch.get("purpose", "")),
+                "scenes": scenes[:6],
+                "ending_hook": str(ch.get("ending_hook", "")),
+                "state_change": str(ch.get("state_change", "")),
+            }
+        )
+    if not out:
+        raise LlmFormatError("kế hoạch không có chương hợp lệ")
+    return out
+
+
+def _strip_delimiters(text: str) -> str:
+    return text.replace(TEXT_OPEN, "").replace(TEXT_CLOSE, "").strip()
+
+
+def resolve_closed_threads(raw: Any, open_threads: list[str]) -> list[str]:
+    """Turn the judge's ``threads_closed`` into thread texts.
+
+    The judge is shown the open threads numbered from 0 and answers with those numbers;
+    free text is still accepted. Out-of-range numbers and other junk are dropped.
+    """
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, bool):
+            continue
+        index: int | None = None
+        if isinstance(item, int):
+            index = item
+        elif isinstance(item, float) and item.is_integer():
+            index = int(item)
+        elif isinstance(item, str) and item.strip().isdecimal():
+            index = int(item.strip())
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+            continue
+        if index is not None and 0 <= index < len(open_threads):
+            out.append(open_threads[index])
+    return out
+
+
+class WritingEngine:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        llm: BudgetedLlm,
+        project_id: uuid.UUID,
+        *,
+        gates: GateConfig | None = None,
+        rng: random.Random | None = None,
+        plan_batch: int = 5,
+        read_workers: int = 2,
+    ) -> None:
+        self.read_workers = read_workers
+        self.sf = session_factory
+        self.llm = llm
+        self.project_id = project_id
+        self.gates = gates or GateConfig()
+        self.rng = rng or random.Random()
+        self.plan_batch = plan_batch
+
+    # ------------------------------------------------------------------ helpers
+    def log(self, kind: str, detail: str, chapter: int | None = None) -> None:
+        with self.sf() as session:
+            # The decision log is served by the API: never store anything that looks like a key.
+            store.add_decision(session, self.project_id, kind, redact(detail), chapter)
+            session.commit()
+
+    def _json(
+        self,
+        *,
+        role: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        purpose: str,
+    ) -> dict[str, Any]:
+        for _ in range(2):
+            text = self.llm.complete(
+                role=role,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                purpose=purpose,
+            )
+            try:
+                return extract_json(text)
+            except ValueError:
+                messages = messages + [
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "user",
+                        "content": "Chỉ trả về một đối tượng JSON hợp lệ, không giải thích.",
+                    },
+                ]
+        raise LlmFormatError(f"{purpose}: model không trả về JSON hợp lệ")
+
+    # -------------------------------------------------------------------- bible
+    def ensure_bible(self) -> str:
+        with self.sf() as session:
+            project = session.get(WritingProject, self.project_id)
+            if project is None:
+                raise LookupError("Không tìm thấy dự án viết truyện.")
+            if project.bible_md:
+                return project.bible_md
+            brief = brief_text(project.brief_json or {})
+            continuation = project.source_revision_id is not None
+        if continuation:
+            return SourceStudy(
+                self.sf,
+                self.llm,
+                self.project_id,
+                log=self.log,
+                workers=self.read_workers,
+            ).run()
+
+        data = self._json(
+            role="writer",
+            messages=premises_messages(brief),
+            temperature=1.0,
+            max_tokens=3000,
+            purpose="premises",
+        )
+        premises = data.get("premises")
+        if (
+            not isinstance(premises, list)
+            or not premises
+            or not all(isinstance(p, dict) for p in premises)
+        ):
+            raise LlmFormatError("danh sách premise không hợp lệ")
+
+        pick, reason = 0, "mặc định (giám khảo không trả lời được)"
+        try:
+            verdict = self._json(
+                role="judge",
+                messages=pick_messages(premises),
+                temperature=0.2,
+                max_tokens=500,
+                purpose="pick_premise",
+            )
+            candidate = int(verdict.get("pick", 0))
+            if 0 <= candidate < len(premises):
+                pick = candidate
+            reason = str(verdict.get("reason", ""))
+        except (LlmFormatError, ValueError, TypeError):
+            self.log("format_fallback", "Không đọc được lựa chọn premise; dùng premise đầu tiên.")
+        chosen = premises[pick]
+
+        bible = self.llm.complete(
+            role="writer",
+            messages=bible_messages(brief, chosen),
+            temperature=0.8,
+            max_tokens=6000,
+            purpose="bible",
+        ).strip()
+        if not bible:
+            raise LlmFormatError("bible rỗng")
+
+        with self.sf() as session:
+            project = session.get(WritingProject, self.project_id)
+            assert project is not None
+            if not project.bible_md:
+                project.bible_md = bible
+                project.chosen_premise_json = chosen
+            session.commit()
+            result = project.bible_md or bible
+        self.log("premise_pick", f"Chọn premise #{pick}: {reason[:300]}")
+        return result
+
+    # --------------------------------------------------------------------- plan
+    def ensure_plan(self, number: int) -> dict[str, Any]:
+        for _ in range(4):
+            with self.sf() as session:
+                plan = store.load_plan(session, self.project_id, number)
+                if plan is not None:
+                    return plan
+                project = session.get(WritingProject, self.project_id)
+                assert project is not None
+                planned = store.last_plan_number(session, self.project_id)
+                first = max(planned, project.first_chapter - 1) + 1
+                canon = store.canon_snapshot(session, self.project_id, first)
+                bible = project.bible_md or ""
+            data = self._json(
+                role="writer",
+                messages=plan_messages(bible, canon, first, self.plan_batch),
+                temperature=0.8,
+                max_tokens=PLAN_MAX_TOKENS,
+                purpose="plan",
+            )
+            chapters = normalize_plan(data, first)
+            with self.sf() as session:
+                store.save_plans(session, self.project_id, chapters)
+                session.commit()
+            self.log("plan", f"Lập kế hoạch chương {first}-{first + len(chapters) - 1}.")
+        raise LlmFormatError("không lập được kế hoạch cho chương yêu cầu")
+
+    # ------------------------------------------------------------------- scenes
+    def _write_scene(
+        self, bible: str, plan: dict[str, Any], idx: int, canon: store.Canon, so_far: str
+    ) -> str:
+        number = plan["number"]
+        messages = scene_messages(bible, canon, plan, idx, so_far)
+        draft_a = self.llm.complete(
+            role="writer",
+            messages=messages,
+            temperature=0.95,
+            max_tokens=SCENE_MAX_TOKENS,
+            purpose="scene_a",
+        ).strip()
+        draft_b = self.llm.complete(
+            role="writer",
+            messages=messages,
+            temperature=0.75,
+            max_tokens=SCENE_MAX_TOKENS,
+            purpose="scene_b",
+        ).strip()
+
+        # An empty or cut-off draft is not worth a judge's time: prefer the complete ones.
+        usable = [d for d in (draft_a, draft_b) if d]
+        pool = [d for d in usable if ends_cleanly(d)] or usable
+        if not pool:
+            raise LlmFormatError(f"cảnh {idx + 1}: model trả về văn bản rỗng")
+        if len(pool) == 1:
+            picked = pool[0]
+            self.log(
+                "scene_pick", f"Cảnh {idx + 1}: chỉ một bản dùng được, bỏ qua giám khảo.", number
+            )
+        else:
+            pair = list(pool)
+            self.rng.shuffle(pair)  # anonymous: the judge cannot tell which temperature wrote it
+            winner, reason = 0, "mặc định"
+            try:
+                verdict = self._json(
+                    role="judge",
+                    messages=pair_messages(canon.facts, pair[0], pair[1]),
+                    temperature=0.2,
+                    max_tokens=400,
+                    purpose="scene_pair",
+                )
+                answer = str(verdict.get("winner", "")).strip()
+                if answer in ("1", "2"):
+                    winner = int(answer) - 1
+                    reason = str(verdict.get("reason", ""))
+                else:
+                    self.log(
+                        "format_fallback", f"Cảnh {idx + 1}: giám khảo không chọn bản nào.", number
+                    )
+            except LlmFormatError:
+                self.log(
+                    "format_fallback", f"Cảnh {idx + 1}: giám khảo trả lời sai định dạng.", number
+                )
+            self.log(
+                "scene_pick", f"Cảnh {idx + 1}: chọn bản {winner + 1}/2 — {reason[:300]}", number
+            )
+            picked = pair[winner]
+
+        edited = _strip_delimiters(
+            self.llm.complete(
+                role="editor",
+                messages=edit_messages(picked),
+                temperature=0.4,
+                max_tokens=SCENE_MAX_TOKENS,
+                purpose="scene_edit",
+            )
+        )
+        too_short = len(words(edited)) < 0.6 * len(words(picked))
+        cut_off = ends_cleanly(picked) and not ends_cleanly(edited)
+        if too_short or cut_off:
+            self.log(
+                "edit_rejected",
+                f"Cảnh {idx + 1}: bản biên tập quá ngắn hoặc bị cắt dở, giữ bản gốc.",
+                number,
+            )
+            edited = picked
+        return edited
+
+    # ---------------------------------------------------------------- evaluation
+    def _evaluate(
+        self,
+        body: str,
+        scenes: list[str] | None,
+        plan: dict[str, Any],
+        canon: store.Canon,
+    ) -> tuple[list[Issue], dict[str, Any]]:
+        issues = hard_checks(
+            body, scenes=scenes, expected_scenes=len(plan["scenes"]), cfg=self.gates
+        )
+        check: dict[str, Any] = {}
+        try:
+            check = self._json(
+                role="judge",
+                messages=check_messages(canon.facts, body, canon.threads),
+                temperature=0.1,
+                max_tokens=2500,
+                purpose="chapter_check",
+            )
+        except LlmFormatError:
+            self.log(
+                "format_fallback",
+                "Bước kiểm tra mâu thuẫn trả lời sai định dạng; bỏ qua lượt này.",
+                plan["number"],
+            )
+        for item in check.get("contradictions") or []:
+            if not isinstance(item, dict):
+                continue
+            severity = str(item.get("muc_do", "")).lower()
+            heavy = severity.startswith("nặng") or severity.startswith("nang")
+            issues.append(Issue("contradiction", str(item.get("mo_ta", ""))[:300], blocking=heavy))
+        if check.get("hook") is False:
+            issues.append(Issue("weak_hook", "Kết chương chưa gài móc.", blocking=False))
+        return issues, check
+
+    def _revise(self, bible: str, canon: store.Canon, body: str, issues: list[Issue]) -> str:
+        text = _strip_delimiters(
+            self.llm.complete(
+                role="writer",
+                messages=revise_messages(
+                    bible, canon.facts, body, [f"{i.code}: {i.detail}" for i in issues]
+                ),
+                temperature=0.7,
+                max_tokens=REVISE_MAX_TOKENS,
+                purpose="revise",
+            )
+        )
+        if len(words(text)) < 0.5 * len(words(body)) or not ends_cleanly(text):
+            return ""  # too short or cut off mid-sentence: keep the previous version
+        return text
+
+    def _polish(
+        self,
+        bible: str,
+        plan: dict[str, Any],
+        canon: store.Canon,
+        scenes: list[str],
+    ) -> tuple[_Best, int]:
+        body = "\n\n".join(scenes)
+        current_scenes: list[str] | None = scenes
+        best: _Best | None = None
+        evaluations = 0
+        for attempt in range(MAX_REVISIONS + 1):
+            issues, check = self._evaluate(body, current_scenes, plan, canon)
+            evaluations += 1
+            score = sum(10 for i in issues if i.blocking) + len(issues)
+            if best is None or score < best.score:
+                best = _Best(score, body, issues, check)
+            if not any(i.blocking for i in issues) or attempt == MAX_REVISIONS:
+                break
+            revised = self._revise(bible, canon, body, [i for i in issues if i.blocking])
+            self.log(
+                "revision",
+                f"Vòng sửa {attempt + 1}: " + "; ".join(f"{i.code}" for i in issues if i.blocking),
+                plan["number"],
+            )
+            if not revised:
+                break
+            body, current_scenes = revised, None
+        assert best is not None
+        return best, evaluations
+
+    # ------------------------------------------------------------------ chapter
+    def write_chapter(self, number: int) -> ChapterResult:
+        with self.sf() as session:
+            existing = store.get_chapter(session, self.project_id, number)
+            if existing is not None:
+                return ChapterResult(
+                    number, existing.word_count, False, dict(existing.flags_json or {})
+                )
+
+        bible = self.ensure_bible()
+        plan = self.ensure_plan(number)
+        with self.sf() as session:
+            canon = store.canon_snapshot(session, self.project_id, number)
+            drafts = store.scene_drafts(session, self.project_id, number)
+
+        scenes: list[str] = []
+        for idx in range(len(plan["scenes"])):
+            if idx in drafts:
+                scenes.append(drafts[idx])
+                continue
+            text = self._write_scene(bible, plan, idx, canon, "\n\n".join(scenes))
+            with self.sf() as session:
+                store.save_scene_draft(session, self.project_id, number, idx, text)
+                session.commit()
+            scenes.append(text)
+
+        best, evaluations = self._polish(bible, plan, canon, scenes)
+        flagged = any(i.blocking for i in best.issues)
+        flags = {
+            "issues": [i.to_dict() for i in best.issues],
+            "accepted_with_flags": flagged,
+            "evaluations": evaluations,
+            "metrics": metrics(best.body),
+        }
+        summary = str(best.check.get("summary") or best.body[:400]).strip()
+        with self.sf() as session:
+            created = store.commit_chapter(
+                session,
+                project_id=self.project_id,
+                number=number,
+                title=plan["title"],
+                body=best.body,
+                summary=summary,
+                facts=best.check.get("new_facts"),
+                threads_opened=best.check.get("threads_opened"),
+                threads_closed=resolve_closed_threads(
+                    best.check.get("threads_closed"), canon.threads
+                ),
+                flags=flags,
+            )
+        if flagged:
+            self.log(
+                "accepted_with_flags",
+                "Hết lượt sửa, nhận bản tốt nhất: "
+                + "; ".join(i.code for i in best.issues if i.blocking),
+                number,
+            )
+        return ChapterResult(number, len(words(best.body)), created, flags)

@@ -99,7 +99,9 @@ def _clean_tables(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture
 def api_settings(test_database_url: str) -> Settings:
-    return Settings(database_url=test_database_url, env="test", log_level="WARNING")  # type: ignore[call-arg]
+    return Settings(
+        database_url=test_database_url, env="test", log_level="WARNING", llm_provider="mock"
+    )  # type: ignore[call-arg]
 
 
 @pytest.fixture

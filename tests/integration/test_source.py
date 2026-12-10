@@ -79,6 +79,7 @@ def settings(test_database_url, tmp_path):
 def continuation(engine, settings, path: Path, title: str = "Viết tiếp", **kw):
     with make_session_factory(engine)() as session:
         revision_id, _ = import_epub(session, settings, path)
+        kw.setdefault("dry_run", settings.llm_provider == "mock")
         return create_continuation(session, revision_id, title, **kw)
 
 

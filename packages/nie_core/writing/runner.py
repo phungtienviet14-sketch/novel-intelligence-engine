@@ -198,6 +198,15 @@ def execute_run(
             return
         if epoch is None:
             epoch = run.lease_epoch
+        mock_provider = settings.llm_provider == "mock"
+        if mock_provider != project.is_dry_run:
+            mismatch = (
+                "Truyện thật không được chạy với NIE_LLM_PROVIDER=mock: văn bản giả sẽ vào canon."
+                if mock_provider
+                else "Truyện chạy thử (dry run) không được chạy với nhà cung cấp thật."
+            )
+        else:
+            mismatch = ""
         project_id, target = project.id, run.target_chapters
         first_chapter = project.first_chapter
         budget = effective_budget(project.budget_usd, settings.llm_budget_usd)
@@ -205,6 +214,11 @@ def execute_run(
         session.commit()
 
     held_epoch: int = epoch
+    if mismatch:
+        _finish(
+            session_factory, run_id, RunStatus.FAILED, WritingStatus.FAILED, mismatch, held_epoch
+        )
+        return
 
     def fail(message: str) -> None:
         _finish(

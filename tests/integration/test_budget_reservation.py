@@ -31,7 +31,10 @@ def test_parallel_calls_cannot_exceed_the_cap(engine, api_settings):
 
     slow.complete = slow_complete  # type: ignore[method-assign]
     # Cap fits exactly one worst-case call (mock price 1 USD / 1M tokens).
-    llm = BudgetedLlm(slow, sf, api_settings, pid, budget_usd=0.0015)
+    priced = api_settings.model_copy(
+        update={"llm_provider": "openai_compat", "llm_model_writer": "mock-writer"}
+    )
+    llm = BudgetedLlm(slow, sf, priced, pid, budget_usd=0.0015)
     outcomes: list[str] = []
 
     def go():

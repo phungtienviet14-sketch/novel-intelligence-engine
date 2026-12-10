@@ -21,6 +21,8 @@ def make_engine(url: str, **kwargs: Any) -> Engine:
         "max_overflow": 5,
         "pool_recycle": 1800,
         "connect_args": {"connect_timeout": 5},
+        # A failed statement must not echo chapter text or prompts (its parameters) into logs.
+        "hide_parameters": True,
     }
     options.update(kwargs)
     if options.get("isolation_level") == "AUTOCOMMIT":

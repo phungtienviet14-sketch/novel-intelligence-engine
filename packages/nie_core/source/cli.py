@@ -45,6 +45,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.title or f"{args.epub.stem} - viết tiếp",
                 idea=args.idea,
                 read_budget_usd=args.read_budget,
+                dry_run=settings.llm_provider == "mock",
             )
             print(f"Đã nạp {count} chương. Truyện '{project.title}' ({project.id}).")
             print(f"Sẽ viết tiếp từ chương {project.first_chapter}.")

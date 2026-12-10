@@ -156,10 +156,29 @@ def test_fatal_error_fails_fast_with_a_readable_message(engine, settings):
 def test_missing_api_key_fails_the_run_clearly(engine, test_database_url):
     real = llm_settings(test_database_url).model_copy(update={"llm_provider": "openai_compat"})
     pid = make_project(engine)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE writing_projects SET is_dry_run = false"))
     run_id = queue(engine, pid, 1)
     execute(engine, real, run_id, None)
     row = run_row(engine, run_id)
     assert row.status == "failed" and "NIE_LLM_API_KEY" in row.error
+
+
+def test_mock_provider_is_refused_on_a_real_project_and_vice_versa(engine, settings):
+    real_project = make_project(engine)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE writing_projects SET is_dry_run = false"))
+    run_id = queue(engine, real_project, 1)
+    execute(engine, settings, run_id, MockLlm())
+    row = run_row(engine, run_id)
+    assert row.status == "failed" and "NIE_LLM_PROVIDER=mock" in row.error
+    assert chapters(engine, real_project) == 0
+
+    dry = make_project(engine)  # a dry-run project, but a real provider is configured
+    real = settings.model_copy(update={"llm_provider": "openai_compat"})
+    run_id = queue(engine, dry, 1)
+    execute(engine, real, run_id, MockLlm())
+    assert "dry run" in run_row(engine, run_id).error
 
 
 def test_budget_exhaustion_stops_cleanly(engine, settings):

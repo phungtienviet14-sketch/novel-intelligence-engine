@@ -167,6 +167,7 @@ def create_project(session: Session, settings: Settings, data: WritingProjectCre
         title=data.title.strip(),
         brief_json=brief,
         budget_usd=own,
+        is_dry_run=settings.llm_provider == "mock",
     )
     session.add(project)
     session.commit()

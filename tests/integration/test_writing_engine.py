@@ -46,6 +46,7 @@ def make_project(engine, *, budget: float = 5.0) -> uuid.UUID:
             title="Thử",
             brief_json={"idea": "tu sĩ nhỏ bé"},
             budget_usd=Decimal(str(budget)),
+            is_dry_run=True,
         )
         session.add(project)
         session.commit()

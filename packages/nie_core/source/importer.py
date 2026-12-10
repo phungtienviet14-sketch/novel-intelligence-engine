@@ -101,6 +101,7 @@ def create_continuation(
     *,
     idea: str | None = None,
     read_budget_usd: float | None = None,
+    dry_run: bool = False,
 ) -> WritingProject:
     """A Writing Project that starts after the last chapter of the book. Reused by title."""
     last = session.scalar(
@@ -127,6 +128,7 @@ def create_continuation(
         source_revision_id=revision_id,
         first_chapter=int(last) + 1,
         data_class="UNVERIFIED_SOURCE",
+        is_dry_run=dry_run,
     )
     session.add(project)
     session.commit()

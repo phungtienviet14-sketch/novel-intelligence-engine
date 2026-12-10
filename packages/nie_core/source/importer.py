@@ -77,6 +77,8 @@ def import_epub(
                 "revision_id": revision.id,
                 "number": c.number,
                 "volume": c.volume,
+                "volume_index": c.volume_index,
+                "source_number": c.source_number,
                 "title": c.title,
                 "body": c.body,
                 "word_count": len(words(c.body)),

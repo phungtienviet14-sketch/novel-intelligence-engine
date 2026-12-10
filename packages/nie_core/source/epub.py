@@ -43,6 +43,8 @@ class BookChapter:
     title: str
     volume: str
     body: str
+    volume_index: int = 0  # position of the volume in reading order
+    source_number: int | None = None  # number in the heading, when ``number`` was reassigned
 
 
 def _lines(markup: str) -> list[str]:
@@ -105,8 +107,9 @@ def read_epub(path: Path) -> tuple[str, list[BookChapter]]:
         if sum(i.file_size for i in archive.infolist()) > MAX_TOTAL_BYTES:
             raise EpubError("EPUB giải nén quá lớn.")
         title, documents = _spine(archive)
-        chapters: dict[int, BookChapter] = {}
+        chapters: dict[tuple[int, int], BookChapter] = {}
         volume = ""
+        volume_index = 0
         for name in documents:
             lines = _lines(_read(archive, name))
             if sum(1 for x in lines if len(x) < 150 and _HEADING.match(x)) >= _TOC_HEADINGS:
@@ -122,13 +125,26 @@ def read_epub(path: Path) -> tuple[str, list[BookChapter]]:
             if found is None:
                 continue
             index, match = found
-            volume = next((x for x in lines[:index] if _VOLUME.match(x)), volume)
+            new_volume = next((x for x in lines[:index] if _VOLUME.match(x)), volume)
+            if new_volume != volume:
+                volume_index += 1  # "Quyển 2": the same chapter number may start again
+                volume = new_volume
             number = int(match.group(1))
             body = _clean_body(lines[index + 1 :])
-            known = chapters.get(number)
+            known = chapters.get((volume_index, number))
             if body and (known is None or len(body) > len(known.body)):
                 heading = match.group(2).strip() or f"Chương {number}"
-                chapters[number] = BookChapter(number, heading[:300], volume[:300], body)
+                chapters[(volume_index, number)] = BookChapter(
+                    number, heading[:300], volume[:300], body, volume_index
+                )
     if not chapters:
         raise EpubError("Không tìm thấy chương nào (cần tiêu đề dạng 'Chương 12: ...').")
-    return title, [chapters[n] for n in sorted(chapters)]
+    ordered = [chapters[key] for key in sorted(chapters)]
+    numbers = [c.number for c in ordered]
+    if len(set(numbers)) == len(numbers):
+        return title, ordered
+    # Numbering restarts in each volume: keep every chapter by numbering them in reading order.
+    return title, [
+        BookChapter(i, c.title, c.volume, c.body, c.volume_index, c.number)
+        for i, c in enumerate(ordered, start=1)
+    ]

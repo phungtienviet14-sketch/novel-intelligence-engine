@@ -63,5 +63,5 @@ All published ports bind to `127.0.0.1`. The API is `http://127.0.0.1:8000/api/v
 ## Safety defaults
 
 - Secrets live only in `.env`. API keys and source passages are not logged.
-- Source text is not sent to external LLM providers unless the project explicitly allows it.
+- **Warning: there is no rights or consent gate yet.** Importing a book and starting a run sends its text to the configured external LLM provider. Do not import material you may not send there. A default-deny gate is being added (`docs/plans/p1-safety-plan.md`).
 - Ports bind to localhost. Source originals are read-only after import.

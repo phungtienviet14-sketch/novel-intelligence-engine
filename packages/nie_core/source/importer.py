@@ -124,6 +124,7 @@ def create_continuation(
         brief_json=brief,
         source_revision_id=revision_id,
         first_chapter=int(last) + 1,
+        data_class="UNVERIFIED_SOURCE",
     )
     session.add(project)
     session.commit()

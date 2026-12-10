@@ -135,9 +135,7 @@ def downgrade() -> None:
         postgresql_where=sa.text(_OLD_ACTIVE),
     )
     op.drop_constraint("status_valid", "writing_runs", type_="check")
-    op.create_check_constraint(
-        "status_valid", "writing_runs", f"status IN ({_STATUSES})"
-    )
+    op.create_check_constraint("status_valid", "writing_runs", f"status IN ({_STATUSES})")
     op.drop_column("writing_runs", "held_chapter_json")
     op.drop_column("writing_runs", "lease_epoch")
     op.drop_column("writing_projects", "is_dry_run")

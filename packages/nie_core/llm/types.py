@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -50,4 +51,5 @@ class LlmClient(Protocol):
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
+        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult: ...

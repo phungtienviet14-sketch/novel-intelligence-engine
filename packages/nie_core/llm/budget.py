@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from nie_core.config import Settings
 from nie_core.db.models import LlmUsage
 from nie_core.llm.pricing import DRY_RUN_PREFIX, cost_usd, price_for
+from nie_core.llm.rights import check_egress
 from nie_core.llm.types import BudgetExceeded, LlmClient
 
 
@@ -95,8 +96,19 @@ class BudgetedLlm:
                 f"Ngân sách tổng {ceiling:.2f} USD (NIE_LLM_BUDGET_USD) cho mọi truyện: "
                 f"đã dùng {total:.4f}, lệnh gọi kế tiếp có thể tốn tối đa {worst_case:.4f}."
             )
+        gate: Callable[[], None] | None = None
+        if getattr(self._client, "external", False):
+            provider = str(getattr(self._client, "provider", "unknown"))
+
+            def gate() -> None:
+                check_egress(self._sf, self._project_id, provider, model)
+
         result = self._client.complete(
-            model=model, messages=messages, temperature=temperature, max_tokens=max_tokens
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            before_attempt=gate,
         )
         usd = cost_usd(result.tokens_in, result.tokens_out, price)
         with self._sf() as session:

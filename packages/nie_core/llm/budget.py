@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from nie_core.config import Settings
-from nie_core.db.models import LlmUsage
+from nie_core.db.models import BudgetAccount, BudgetReservation, LlmUsage
 from nie_core.llm.pricing import DRY_RUN_PREFIX, cost_usd, price_for
 from nie_core.llm.rights import check_egress
 from nie_core.llm.types import BudgetExceeded, LlmClient
+
+_HOLD_TTL_SECONDS = 3600  # a hold older than any call could last belongs to a crashed caller
 
 
 def effective_budget(own: Decimal | float | None, ceiling: float) -> float:
@@ -82,20 +86,7 @@ class BudgetedLlm:
         price = price_for(model, self._settings)
         estimated_in = sum(len(m["content"]) for m in messages) // 2 + 8
         worst_case = cost_usd(estimated_in, max_tokens, price)
-        spent = self.spent_usd()
-        if spent + worst_case > self.budget_usd:
-            raise BudgetExceeded(
-                f"Ngân sách {self.budget_usd:.2f} USD: đã dùng {spent:.4f}, "
-                f"lệnh gọi kế tiếp có thể tốn tối đa {worst_case:.4f}."
-            )
-        # Several projects must not multiply the cap: the ceiling covers all of them together.
-        ceiling = self._settings.llm_budget_usd
-        total = self.total_spent_usd()
-        if total + worst_case > ceiling:
-            raise BudgetExceeded(
-                f"Ngân sách tổng {ceiling:.2f} USD (NIE_LLM_BUDGET_USD) cho mọi truyện: "
-                f"đã dùng {total:.4f}, lệnh gọi kế tiếp có thể tốn tối đa {worst_case:.4f}."
-            )
+        reservation_id = self._reserve(worst_case)
         gate: Callable[[], None] | None = None
         if getattr(self._client, "external", False):
             provider = str(getattr(self._client, "provider", "unknown"))
@@ -103,13 +94,17 @@ class BudgetedLlm:
             def gate() -> None:
                 check_egress(self._sf, self._project_id, provider, model)
 
-        result = self._client.complete(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
-            before_attempt=gate,
-        )
+        try:
+            result = self._client.complete(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                before_attempt=gate,
+            )
+        except BaseException:
+            self._release(reservation_id)
+            raise
         usd = cost_usd(result.tokens_in, result.tokens_out, price)
         with self._sf() as session:
             session.add(
@@ -123,5 +118,70 @@ class BudgetedLlm:
                     usd=usd,
                 )
             )
+            # Settle in the same transaction: the hold turns into the real cost atomically.
+            session.execute(delete(BudgetReservation).where(BudgetReservation.id == reservation_id))
             session.commit()
         return result.text
+
+    def _reserve(self, worst_case: float) -> uuid.UUID:
+        """Hold ``worst_case`` USD, or raise BudgetExceeded.
+
+        The account row is locked while checking, so two concurrent calls can never both pass
+        a check that only one of them fits under (spent + held + worst case <= cap).
+        """
+        with self._sf() as session:
+            # The row is the mutex: make sure it exists, then lock it for this transaction.
+            session.execute(
+                pg_insert(BudgetAccount).values(id=1).on_conflict_do_nothing(index_elements=["id"])
+            )
+            session.execute(select(BudgetAccount.id).where(BudgetAccount.id == 1).with_for_update())
+            fresh = BudgetReservation.created_at > func.now() - timedelta(seconds=_HOLD_TTL_SECONDS)
+            session.execute(delete(BudgetReservation).where(~fresh))  # crashed callers
+            mine = float(
+                session.scalar(
+                    select(func.coalesce(func.sum(LlmUsage.usd), 0)).where(
+                        LlmUsage.project_id == self._project_id
+                    )
+                )
+                or 0
+            ) + float(
+                session.scalar(
+                    select(func.coalesce(func.sum(BudgetReservation.reserved_usd), 0)).where(
+                        BudgetReservation.project_id == self._project_id
+                    )
+                )
+                or 0
+            )
+            if mine + worst_case > self.budget_usd:
+                session.rollback()
+                raise BudgetExceeded(
+                    f"Ngân sách {self.budget_usd:.2f} USD: đã dùng hoặc giữ chỗ {mine:.4f}, "
+                    f"lệnh gọi kế tiếp có thể tốn tối đa {worst_case:.4f}."
+                )
+            ceiling = self._settings.llm_budget_usd
+            total = float(
+                session.scalar(select(func.coalesce(func.sum(LlmUsage.usd), 0))) or 0
+            ) + float(
+                session.scalar(select(func.coalesce(func.sum(BudgetReservation.reserved_usd), 0)))
+                or 0
+            )
+            if total + worst_case > ceiling:
+                session.rollback()
+                raise BudgetExceeded(
+                    f"Ngân sách tổng {ceiling:.2f} USD (NIE_LLM_BUDGET_USD) cho mọi truyện: "
+                    f"đã dùng hoặc giữ chỗ {total:.4f}, lệnh gọi kế tiếp có thể tốn tối đa "
+                    f"{worst_case:.4f}."
+                )
+            row = BudgetReservation(
+                project_id=self._project_id, reserved_usd=Decimal(str(round(worst_case, 6)))
+            )
+            session.add(row)
+            session.flush()
+            reservation_id = row.id
+            session.commit()
+        return reservation_id
+
+    def _release(self, reservation_id: uuid.UUID) -> None:
+        with self._sf() as session:
+            session.execute(delete(BudgetReservation).where(BudgetReservation.id == reservation_id))
+            session.commit()

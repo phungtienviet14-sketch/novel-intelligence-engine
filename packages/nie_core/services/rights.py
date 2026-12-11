@@ -33,7 +33,10 @@ def grant(
         raise ValidationFailed("Phải nêu ít nhất một nhà cung cấp.")
     if len(attestation.strip()) < 10:
         raise ValidationFailed("Lời xác nhận quá ngắn.")
-    if project.data_class == "UNVERIFIED_SOURCE" and basis == "OWN_WORK":
+    continues_a_book = (
+        project.source_revision_id is not None or project.data_class == "UNVERIFIED_SOURCE"
+    )
+    if continues_a_book and basis == "OWN_WORK":
         raise ValidationFailed(
             "Truyện viết tiếp từ sách đã nạp không thể khai là tác phẩm của chính bạn; "
             "dùng LICENSE, PUBLIC_DOMAIN, WRITTEN_PERMISSION hoặc RESEARCH_EXCEPTION."

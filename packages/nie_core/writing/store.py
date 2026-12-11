@@ -34,6 +34,7 @@ from nie_core.db.models import (
     EntityMerge,
     EvidenceRef,
     Finding,
+    PlanningArtifact,
     SceneDraft,
     SourceChapter,
     WritingProject,
@@ -751,6 +752,7 @@ def seed_canon(
 # ---------------------------------------------------------------------- people and places
 @dataclass(frozen=True, slots=True)
 class Fact:
+    id: uuid.UUID
     predicate: str
     value: str
     chapter_number: int
@@ -876,7 +878,9 @@ def profiles(session: Session, project_id: uuid.UUID, upto: int | None = None) -
     facts: dict[uuid.UUID, list[Fact]] = {}
     for assertion, quote in rows:
         facts.setdefault(_resolve(assertion.entity_id, merges), []).append(
-            Fact(assertion.predicate, assertion.value, assertion.chapter_number, quote)
+            Fact(
+                assertion.id, assertion.predicate, assertion.value, assertion.chapter_number, quote
+            )
         )
     names: dict[uuid.UUID, list[tuple[bool, str]]] = {}
     for alias in session.scalars(
@@ -954,3 +958,74 @@ def merge_entities(
             from_id=from_id, into_id=into_id, project_id=project_id, added_commit_id=commit_id
         )
     )
+
+
+# ---------------------------------------------------------------------- planning
+def save_options(
+    session: Session, project_id: uuid.UUID, number: int, options: list[dict[str, str]]
+) -> None:
+    session.add(
+        PlanningArtifact(
+            project_id=project_id,
+            kind="DIRECTIONS",
+            chapter_number=number,
+            content_json={"options": options},
+        )
+    )
+
+
+def choose_direction(
+    session: Session, project_id: uuid.UUID, number: int, option: dict[str, str], note: str
+) -> None:
+    """Make the picked direction part of the bible; chapters not yet written are planned again."""
+    project = session.get(WritingProject, project_id, with_for_update=True)
+    assert project is not None
+    chosen = f"{option['title']}: {option['summary']}"
+    if note:
+        chosen += f"\nÝ của chủ truyện: {note}"
+    project.bible_md = (
+        f"{project.bible_md or ''}\n\n## Hướng đã chọn từ chương {number}\n{chosen}".strip()
+    )
+    project.brief_json = {
+        k: v for k, v in (project.brief_json or {}).items() if k != "choose_direction"
+    }
+    session.execute(
+        delete(ChapterPlan).where(
+            ChapterPlan.project_id == project_id, ChapterPlan.number >= number
+        )
+    )
+    session.add(
+        PlanningArtifact(
+            project_id=project_id,
+            kind="CHOSEN_DIRECTION",
+            chapter_number=number,
+            content_json={**option, "note": note},
+        )
+    )
+
+
+def add_plan_note(session: Session, project_id: uuid.UUID, number: int, note: str) -> None:
+    """What the owner wants different when the chapter is written again."""
+    plan = session.scalar(
+        select(ChapterPlan).where(
+            ChapterPlan.project_id == project_id, ChapterPlan.number == number
+        )
+    )
+    if plan is not None:
+        plan.purpose = f"{plan.purpose}\nYêu cầu của chủ truyện: {note}".strip()
+
+
+def retract_assertion(session: Session, project_id: uuid.UUID, assertion_id: uuid.UUID) -> bool:
+    """The owner says a recorded fact is wrong. The caller commits."""
+    row = session.get(Assertion, assertion_id, with_for_update=True)
+    if row is None or row.project_id != project_id or row.retracted_commit_id is not None:
+        return False
+    row.retracted_commit_id = record_commit(
+        session,
+        project_id,
+        kind="CORRECTION",
+        approval_mode="HUMAN",
+        content=f"retract {assertion_id}",
+        chapter_number=row.chapter_number,
+    )
+    return True

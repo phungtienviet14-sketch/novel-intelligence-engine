@@ -23,6 +23,7 @@ from nie_core.schemas.writing import (
     ChapterOut,
     ChapterRevisionOut,
     DecisionOut,
+    DirectionChoice,
     DraftOut,
     HeldDecision,
     InvocationOut,
@@ -94,7 +95,7 @@ def cancel_run(
 def resolve_held(
     project_id: uuid.UUID, body: HeldDecision, session: Session = Depends(get_session)
 ) -> RunOut:
-    return service.resolve_held(session, project_id, body.action)
+    return service.resolve_held(session, project_id, body.action, body.note)
 
 
 @router.delete("/projects/{project_id}/chapters/{number}", status_code=204)
@@ -183,6 +184,37 @@ def get_canon_commits(
     project_id: uuid.UUID, session: Session = Depends(get_session)
 ) -> list[CanonCommitOut]:
     return service.canon_commits(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/directions",
+    status_code=204,
+    dependencies=[Depends(require_same_origin)],
+)
+def request_directions(project_id: uuid.UUID, session: Session = Depends(get_session)) -> None:
+    service.request_directions(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/runs/direction",
+    response_model=RunOut,
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def choose_direction(
+    project_id: uuid.UUID, body: DirectionChoice, session: Session = Depends(get_session)
+) -> RunOut:
+    return service.choose_direction(session, project_id, body.pick, body.note)
+
+
+@router.post(
+    "/projects/{project_id}/assertions/{assertion_id}/retract",
+    response_model=list[ProfileOut],
+    dependencies=[Depends(require_same_origin)],
+)
+def retract_fact(
+    project_id: uuid.UUID, assertion_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[ProfileOut]:
+    return service.retract_fact(session, project_id, assertion_id)
 
 
 @router.get("/projects/{project_id}/entities", response_model=list[ProfileOut])

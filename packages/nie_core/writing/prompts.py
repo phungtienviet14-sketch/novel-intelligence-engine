@@ -105,6 +105,19 @@ def _canon_block(canon: Any) -> str:
     )
 
 
+def directions_messages(bible: str, canon: Any, first: int) -> list[dict[str, str]]:
+    """Ways the story could go from here, for the owner to pick one."""
+    ending = f"ĐOẠN CUỐI CHƯƠNG TRƯỚC:\n{canon.tail}\n\n" if canon.tail else ""
+    return _build(
+        "directions",
+        f"BIBLE:\n{bible}\n\n{_canon_block(canon)}\n\n{ending}"
+        f"Đề xuất 3 hướng đi KHÁC NHAU THẬT SỰ cho truyện kể từ chương {first}. Mỗi hướng: tên "
+        "ngắn, tóm tắt 2-4 câu, và điều được mất nếu chọn nó. "
+        'JSON: {"directions":[{"title":"","summary":"","stakes":""}]}',
+        style=False,
+    )
+
+
 def plan_messages(bible: str, canon: Any, first: int, count: int) -> list[dict[str, str]]:
     opening = (
         "Chương đầu phải hút người đọc ngay từ những dòng đầu. "

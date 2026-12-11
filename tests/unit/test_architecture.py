@@ -37,6 +37,7 @@ CANON = (
     "EntityMerge",
     "Assertion",
     "EvidenceRef",
+    "PlanningArtifact",
 )
 CANON_WRITER = "nie_core/writing/store.py"
 

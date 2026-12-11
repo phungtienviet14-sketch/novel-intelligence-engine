@@ -133,6 +133,12 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ## 6. P4 — Hai chế độ viết
 
+> Đã làm phần cốt lõi (2026-12-12, migration 0017): `planning_artifacts` lưu các hướng đi đã đề xuất và hướng đã chọn;
+> chủ truyện bật "chọn hướng" khi tạo truyện hoặc bấm "Xin hướng đi mới", truyện dừng trước chương kế, hiện 2–4 hướng,
+> hướng đã chọn (kèm ý riêng) được ghi vào bible và các chương chưa viết được lập lại; yêu cầu khi viết lại một chương;
+> gỡ một điều ghi sai khỏi hồ sơ. Chưa làm: tách các pass phân tích nguồn, boundary snapshot, `project_sources` /
+> `passage_alignments`, xem diff trong giao diện, concept/plot/style artifacts.
+
 1. Original: intake → concept alternatives → story bible → plot architecture → scene plan → draft (`05-two-writing-modes.md`).
 2. Continuation: rights → ingestion/edition → phân tích nhiều pass → boundary snapshot → 2–4 hướng đi → bạn chọn → branch.
 3. UI duyệt: diff, findings, accept/reject/request changes, sửa tri thức trích xuất, xem evidence (OD-08; mở rộng trang tĩnh, React hoãn tới khi cần).

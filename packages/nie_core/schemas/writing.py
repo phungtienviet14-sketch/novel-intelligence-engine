@@ -35,6 +35,8 @@ class BriefIn(BaseModel):
     tone: str | None = Field(default=None, max_length=1000)
     wants: str | None = Field(default=None, max_length=2000)
     avoids: str | None = Field(default=None, max_length=2000)
+    # Stop before the first chapter and let the owner pick where the story goes.
+    choose_direction: bool = False
 
 
 class WritingProjectCreate(BaseModel):
@@ -73,6 +75,31 @@ class HeldChapterOut(BaseModel):
 
 class HeldDecision(BaseModel):
     action: Literal["accept", "rewrite", "recheck"]
+    # With "rewrite": what should be different this time.
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        return value.replace("\x00", "").strip()
+
+
+class DirectionOut(BaseModel):
+    title: str
+    summary: str
+    stakes: str = ""
+
+
+class DirectionChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pick: int = Field(ge=0, le=3)
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        return value.replace("\x00", "").strip()
 
 
 class RunOut(BaseModel):
@@ -85,6 +112,8 @@ class RunOut(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     held_chapter: HeldChapterOut | None = None
+    # Set while the run waits for the owner to pick where the story goes.
+    directions: list[DirectionOut] | None = None
 
 
 class ProjectOut(BaseModel):
@@ -310,6 +339,7 @@ class DraftOut(BaseModel):
 class ProfileFactOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    id: uuid.UUID
     predicate: str
     value: str
     chapter_number: int

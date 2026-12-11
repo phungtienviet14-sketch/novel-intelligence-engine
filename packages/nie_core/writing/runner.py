@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -33,7 +34,7 @@ from nie_core.llm.types import (
 from nie_core.logging import redact
 from nie_core.releases import current_release
 from nie_core.writing import store
-from nie_core.writing.engine import ChapterHeld, WritingEngine
+from nie_core.writing.engine import ChapterHeld, DirectionNeeded, WritingEngine
 
 logger = logging.getLogger("nie_runner")
 
@@ -139,16 +140,17 @@ def _finish(
 def _hold(
     session_factory: sessionmaker[Session],
     run_id: uuid.UUID,
-    held: ChapterHeld,
+    number: int,
+    payload: dict[str, Any],
     epoch: int | None = None,
 ) -> None:
-    """Park the run until the owner decides what to do with the failed chapter."""
+    """Park the run until the owner decides: a chapter that failed review, or a direction."""
     with session_factory() as session:
         run = session.get(WritingRun, run_id)
         if run is None or (epoch is not None and run.lease_epoch != epoch):
             return
         run.status = RunStatus.WAITING_FOR_INPUT.value
-        run.held_chapter_json = {"number": held.number, **held.payload}
+        run.held_chapter_json = {"number": number, **payload}
         run.heartbeat_at = func.now()
         project = session.get(WritingProject, run.project_id)
         if project is not None:
@@ -308,7 +310,12 @@ def execute_run(
                 )
                 return
             except ChapterHeld as held:
-                _hold(session_factory, run_id, held, held_epoch)
+                _hold(session_factory, run_id, held.number, held.payload, held_epoch)
+                return
+            except DirectionNeeded as asked:
+                _hold(
+                    session_factory, run_id, asked.number, {"directions": asked.options}, held_epoch
+                )
                 return
             except RunCancelled:
                 _finish(

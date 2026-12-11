@@ -197,6 +197,16 @@ def default_responder(model: str, messages: list[dict[str, str]]) -> str:
             },
             ensure_ascii=False,
         )
+    if task == "directions":
+        return json.dumps(
+            {
+                "directions": [
+                    {"title": f"Hướng {i}", "summary": f"Tóm tắt hướng {i}.", "stakes": "được mất"}
+                    for i in (1, 2, 3)
+                ]
+            },
+            ensure_ascii=False,
+        )
     if task == "pair":
         return json.dumps({"winner": "1", "reason": "giả lập"}, ensure_ascii=False)
     if task == "edit":

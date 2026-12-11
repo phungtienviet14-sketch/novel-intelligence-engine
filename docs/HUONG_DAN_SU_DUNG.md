@@ -155,6 +155,8 @@ Thấy lỗi chính tả hay câu gượng thì mở chương, bấm **Sửa ch�
 
 Nút **Hồ sơ nhân vật** liệt kê những gì các chương đã nói về từng người, từng nơi, kèm câu trích trong chương. Nếu một người bị ghi thành hai mục (hai tên khác nhau), chọn **Gộp vào…** ở mục thừa. Khi viết chương mới, hồ sơ của những ai có trong dàn ý được đưa cho model. Mỗi chương tốn thêm một lượt gọi model giám khảo để lập hồ sơ.
 
+**Chọn hướng truyện.** Khi tạo truyện, tick "Cho tôi chọn hướng truyện trước khi viết"; hoặc giữa chừng bấm **Xin hướng đi mới**. Truyện sẽ dừng trước chương kế tiếp, đưa ra 3 hướng. Chọn một hướng (có thể thêm ý của bạn) và truyện viết tiếp theo hướng đó. Việc này tốn thêm một lượt gọi model. Khi viết lại chương bị giữ, bạn có thể ghi điều muốn khác đi. Trong **Hồ sơ nhân vật**, bấm **Gỡ (ghi sai)** để bỏ một điều không đúng.
+
 ## 7. Chương có cờ ⚑
 
 Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do, những điều truyện sẽ ghi nhớ nếu bạn nhận chương, và các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑), **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Nếu giám khảo không trả lời được thì chương **chưa được kiểm duyệt** nên không nhận được: thay vào đó có nút **Kiểm duyệt lại** (chạy lại giám khảo trên chính chương đó, không viết lại). Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.

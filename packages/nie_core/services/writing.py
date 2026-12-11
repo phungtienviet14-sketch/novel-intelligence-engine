@@ -90,7 +90,7 @@ def _latest_run(session: Session, project_id: uuid.UUID) -> WritingRun | None:
 
 def _held_out(run: WritingRun) -> HeldChapterOut | None:
     held = run.held_chapter_json
-    if not held:
+    if not held or "directions" in held:
         return None
     issues = list((held.get("flags") or {}).get("issues") or [])
     return HeldChapterOut(
@@ -109,6 +109,7 @@ def _run_out(run: WritingRun | None) -> RunOut | None:
         return None
     return RunOut(
         held_chapter=_held_out(run),
+        directions=(run.held_chapter_json or {}).get("directions"),
         id=run.id,
         status=run.status,
         target_chapters=run.target_chapters,
@@ -455,7 +456,62 @@ def bible(session: Session, project_id: uuid.UUID) -> BibleOut:
     return BibleOut(bible_md=project.bible_md, premise=project.chosen_premise_json)
 
 
-def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut:
+def _waiting_run(session: Session, project_id: uuid.UUID) -> WritingRun | None:
+    return session.scalar(
+        select(WritingRun)
+        .where(
+            WritingRun.project_id == project_id,
+            WritingRun.status == RunStatus.WAITING_FOR_INPUT.value,
+        )
+        .with_for_update()
+    )
+
+
+def _resume(run: WritingRun) -> None:
+    run.held_chapter_json = None
+    run.status = RunStatus.QUEUED.value
+    run.worker_id = None
+
+
+def request_directions(session: Session, project_id: uuid.UUID) -> None:
+    """Before the next chapter, offer ways forward and wait for the owner."""
+    project = get_project(session, project_id)
+    project.brief_json = {**(project.brief_json or {}), "choose_direction": True}
+    session.commit()
+
+
+def choose_direction(session: Session, project_id: uuid.UUID, pick: int, note: str) -> RunOut:
+    get_project(session, project_id)
+    run = _waiting_run(session, project_id)
+    held = (run.held_chapter_json or {}) if run is not None else {}
+    options = held.get("directions")
+    if run is None or not options:
+        raise NotFoundError("Không có hướng đi nào đang chờ chọn.")
+    if pick >= len(options):
+        raise ConflictError("Không có hướng đi này.")
+    store.choose_direction(session, project_id, int(held["number"]), options[pick], note)
+    store.add_decision(
+        session, project_id, "direction_chosen", options[pick]["title"], int(held["number"])
+    )
+    _resume(run)
+    session.commit()
+    session.refresh(run)
+    out = _run_out(run)
+    assert out is not None
+    return out
+
+
+def retract_fact(
+    session: Session, project_id: uuid.UUID, assertion_id: uuid.UUID
+) -> list[ProfileOut]:
+    get_project(session, project_id)
+    if not store.retract_assertion(session, project_id, assertion_id):
+        raise NotFoundError("Không có điều này trong hồ sơ.")
+    session.commit()
+    return list_profiles(session, project_id)
+
+
+def resolve_held(session: Session, project_id: uuid.UUID, action: str, note: str = "") -> RunOut:
     """Owner decision on the chapter that failed review.
 
     ``accept`` takes it into canon; it is refused while a review has not happened. ``recheck``
@@ -469,8 +525,9 @@ def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut
             WritingRun.status == RunStatus.WAITING_FOR_INPUT.value,
         )
     )
-    if run is None or not run.held_chapter_json:
+    if run is None or "title" not in (run.held_chapter_json or {}):
         raise NotFoundError("Không có chương nào đang chờ quyết định.")
+    assert run.held_chapter_json is not None
     number = int(run.held_chapter_json["number"])
     draft = _held_draft(session, project_id, run)
     run.held_chapter_json = None
@@ -492,6 +549,8 @@ def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut
     else:
         store.reject_draft(session, draft)
         store.clear_drafts(session, project_id, number)
+        if note:
+            store.add_plan_note(session, project_id, number, note)
     session.commit()
     session.refresh(run)
     out = _run_out(run)

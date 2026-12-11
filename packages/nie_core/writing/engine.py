@@ -32,6 +32,7 @@ from nie_core.writing.prompts import (
     bible_messages,
     brief_text,
     check_messages,
+    directions_messages,
     edit_messages,
     extract_messages,
     pair_messages,
@@ -51,6 +52,15 @@ MAX_REVISIONS = 2
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
 REVISE_MAX_TOKENS = 12000
+
+
+class DirectionNeeded(Exception):  # noqa: N818
+    """The owner asked to pick where the story goes before more is written."""
+
+    def __init__(self, number: int, options: list[dict[str, str]]) -> None:
+        super().__init__(f"chọn hướng trước chương {number}")
+        self.number = number
+        self.options = options
 
 
 class ChapterHeld(Exception):  # noqa: N818
@@ -299,6 +309,37 @@ class WritingEngine:
         self.log("premise_pick", f"Chọn premise #{pick}: {reason[:300]}")
         return result
 
+    def ensure_direction(self, number: int) -> None:
+        """Offer ways forward and stop, when the owner asked to choose."""
+        with self.sf() as session:
+            project = session.get(WritingProject, self.project_id)
+            assert project is not None
+            if not (project.brief_json or {}).get("choose_direction"):
+                return
+            bible = project.bible_md or ""
+            canon = store.canon_snapshot(session, self.project_id, number)
+        data = self._json(
+            role="writer",
+            messages=directions_messages(bible, canon, number),
+            temperature=0.9,
+            max_tokens=2000,
+            purpose="directions",
+        )
+        given = data.get("directions")
+        options = [
+            {key: str(item.get(key) or "").strip()[:600] for key in ("title", "summary", "stakes")}
+            for item in (given if isinstance(given, list) else [])[:4]
+            if isinstance(item, dict)
+        ]
+        options = [o for o in options if o["title"] and o["summary"]]
+        if len(options) < 2:
+            raise LlmFormatError("không đề xuất được hướng đi")
+        with self.sf() as session:
+            store.save_options(session, self.project_id, number, options)
+            session.commit()
+        self.log("directions", f"Chờ chủ truyện chọn hướng trước chương {number}.", number)
+        raise DirectionNeeded(number, options)
+
     # --------------------------------------------------------------------- plan
     def ensure_plan(self, number: int) -> dict[str, Any]:
         for _ in range(4):
@@ -546,6 +587,7 @@ class WritingEngine:
                 )
 
         bible = self.ensure_bible()
+        self.ensure_direction(number)
         plan = self.ensure_plan(number)
         with self.sf() as session:
             canon = store.canon_snapshot(session, self.project_id, number)

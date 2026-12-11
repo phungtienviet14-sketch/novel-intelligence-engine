@@ -229,14 +229,18 @@ docker compose stop
 
 Lệnh này có thể mất tới 90 giây để bộ viết dừng gọn. Mở lại bằng `docker compose up -d`; lượt đang viết dở sẽ tự chạy tiếp.
 
-Sao lưu toàn bộ truyện (chạy lần lượt hai lệnh):
+Sao lưu toàn bộ truyện, sách đã nạp và nội dung đã gửi cho AI. Chạy trong thư mục dự án; `D:\nie-backup` là nơi bạn muốn để bản sao, nên là ổ đĩa khác:
 
 ```powershell
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" -f /tmp/nie.dump'
+.\scripts\backup.ps1 -Destination D:\nie-backup
 ```
 
+Mỗi lần chạy tạo thêm một thư mục trong `D:\nie-backup\snapshots`. Tệp `.env` và khóa API không được chép.
+
+Thỉnh thoảng thử xem bản sao còn khôi phục được không (dữ liệu thật không bị đụng tới). Lệnh này kiểm tra bản mới nhất:
+
 ```powershell
-docker compose cp postgres:/tmp/nie.dump "$HOME\Documents\nie-backup.dump"
+.\scripts\restore-drill.ps1 -Snapshot (Get-ChildItem D:\nie-backup\snapshots -Directory | Sort-Object Name | Select-Object -Last 1).FullName
 ```
 
 **Cảnh báo:** đừng chạy `docker compose down -v`. Tùy chọn `-v` xóa sạch toàn bộ truyện đã viết.

@@ -130,6 +130,13 @@ Nothing needs manual repair. If the worker or machine stops mid-chapter, restart
 The unfinished run is picked up again after its heartbeat goes stale (2 minutes) and resumes
 from the last accepted scene.
 
+## Backup and restore
+
+`.\scripts\backup.ps1 -Destination <folder on another disk>` dumps the database and copies
+`data/originals` and `data/artifacts`. `.\scripts\restore-drill.ps1 -Snapshot <folder>\snapshots\<stamp>`
+restores that dump into a temporary database, checks row counts and file hashes, and drops it
+again. Run the drill about once a month. Old snapshots are never deleted by these scripts.
+
 ## Where things are
 
 - Cost per role and model: `GET /api/v1/writing/projects/{id}/usage`

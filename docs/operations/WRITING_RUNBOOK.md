@@ -36,6 +36,7 @@ command line:
 
 ```powershell
 docker compose exec api python -m nie_core.rights_cli grant <story-id> --provider api.deepseek.com --basis OWN_WORK --attest "I am the author of this story"
+docker compose exec api python -m nie_core.rights_cli status <story-id>
 docker compose exec api python -m nie_core.rights_cli revoke <story-id>
 ```
 
@@ -60,6 +61,7 @@ pipeline, gates and storage are exercised. Switch back to `openai_compat` for re
 | `active` | worker is writing | wait |
 | `idle` | target reached or run cancelled | start another run |
 | `budget_exhausted` | next call could pass the story's budget or the total ceiling | see "Budget" below |
+| run `waiting_for_input` | a chapter failed review, or the right to send was withdrawn | decide on the chapter in the reader; or record the right again and press run |
 | `failed` | see the error under the run | bad/missing key, no balance, or repeated errors; fix and run again |
 
 ## Budget

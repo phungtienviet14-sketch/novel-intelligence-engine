@@ -234,6 +234,8 @@ class RightsGrant(Base):
     permitted_ops: Mapped[list[str]] = mapped_column(JSONB, default=list)
     allowed_providers: Mapped[list[str]] = mapped_column(JSONB, default=list)
     attestation_text: Mapped[str] = mapped_column(Text)
+    # Where the licence or the permission can be looked up (a file, a mail, a URL).
+    evidence_ref: Mapped[str | None] = mapped_column(String(1000))
     created_by: Mapped[str] = mapped_column(String(120))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -12,12 +12,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from nie_api.main import create_app
+from nie_core import rights_cli
 from nie_core.db.models import RightsGrant, WritingProject
 from nie_core.db.session import make_session_factory
 from nie_core.llm.rights import has_active_grant
 from nie_core.schemas.writing import RightsBasis
 from nie_core.services import rights
-from tests.integration.test_writing_engine import make_project
+from tests.integration.test_writing_engine import llm_settings, make_project
 
 BASE = "/api/v1/writing/projects"
 GRANT = {
@@ -124,7 +125,11 @@ def test_a_continuation_cannot_be_granted_as_own_work(client, engine):
     refused = client.post(url(pid), json=GRANT)
     assert refused.status_code == 422 and grants(engine) == 0
     assert "LICENSE" in refused.json()["error"]["message"]
-    assert client.post(url(pid), json=GRANT | {"basis": "LICENSE"}).status_code == 201
+    licence = GRANT | {"basis": "LICENSE"}
+    unproven = client.post(url(pid), json=licence | {"evidence_ref": "  "})
+    assert unproven.status_code == 422 and grants(engine) == 0
+    proven = client.post(url(pid), json=licence | {"evidence_ref": "thu/2026-12-01.eml"})
+    assert proven.status_code == 201 and proven.json()["evidence_ref"] == "thu/2026-12-01.eml"
 
 
 @pytest.mark.parametrize(
@@ -277,3 +282,30 @@ def test_a_real_provider_is_reported_as_external(api_settings, engine):
             "host": "api.example.test",
             "external": True,
         }
+
+
+def test_a_real_provider_run_is_not_queued_without_a_grant(api_settings, engine):
+    settings = api_settings.model_copy(update={"llm_provider": "openai_compat"})
+    pid = make_project(engine)
+    runs = f"{BASE}/{pid}/runs"
+    with TestClient(create_app(settings, engine)) as real:
+        refused = real.post(runs, json={"chapters": 1})
+        assert refused.status_code == 409 and "api.deepseek.com" in refused.text
+        assert real.post(url(pid), json=GRANT).status_code == 201
+        assert real.post(runs, json={"chapters": 1}).status_code == 201
+
+
+def test_the_status_command_lists_every_grant(engine, test_database_url, monkeypatch, capsys):
+    pid = make_project(engine)
+    monkeypatch.setattr(rights_cli, "get_settings", lambda: llm_settings(test_database_url))
+    assert rights_cli.main(["status", str(pid)]) == 0
+    assert "Chưa có quyền" in capsys.readouterr().out
+    grant = ["grant", str(pid), "--provider", "x.test", "--basis", "LICENSE"]
+    grant += ["--attest", "Có giấy phép của chủ sách"]
+    assert rights_cli.main(grant) == 1  # a licence without its evidence
+    assert rights_cli.main([*grant, "--evidence", "hop-dong.pdf"]) == 0
+    assert rights_cli.main(["revoke", str(pid)]) == 0
+    capsys.readouterr()
+    assert rights_cli.main(["status", str(pid)]) == 0
+    out = capsys.readouterr().out
+    assert "đã thu hồi" in out and "x.test" in out and "hop-dong.pdf" in out

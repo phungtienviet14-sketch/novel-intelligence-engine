@@ -8,6 +8,8 @@ from nie_core.db.models import Chapter, DecisionLog, WritingProject, WritingRun
 from nie_core.db.session import make_session_factory
 from nie_core.llm.mock import MockLlm, default_responder, task_of
 from nie_core.llm.types import LlmFatalError, LlmTransientError
+from nie_core.services import rights
+from nie_core.services import writing as service
 from nie_core.writing.runner import claim_run, execute_run
 from nie_worker.main import run as worker_run
 from tests.integration.test_writing_engine import llm_settings, make_project
@@ -243,3 +245,33 @@ def test_worker_loop_processes_a_queued_run(engine, settings):
 
 def test_task_of_is_exposed_for_custom_responders():
     assert task_of([{"role": "user", "content": "[[TASK:scene]]"}]) == "scene"
+
+
+def test_withdrawn_rights_park_the_run_and_a_new_grant_resumes_it(engine, settings):
+    pid = make_project(engine)
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE writing_projects SET is_dry_run = false"))
+    real = settings.model_copy(update={"llm_provider": "openai_compat"})
+    client = MockLlm()
+    client.external, client.provider = True, "api.example.test"
+    run_id = queue(engine, pid, 1)
+    execute(engine, real, run_id, client)
+    row = run_row(engine, run_id)
+    assert row.status == "waiting_for_input" and "api.example.test" in row.error
+    assert row.held_chapter_json is None and client.calls == []
+
+    sf = make_session_factory(engine)
+    with sf() as s:
+        rights.grant(
+            s,
+            pid,
+            basis="OWN_WORK",
+            providers=["api.example.test"],
+            attestation="Tôi là tác giả của truyện",
+            created_by="t",
+        )
+        resumed = service.start_run(s, pid, 1, provider="api.example.test")
+    assert resumed.id == run_id and resumed.status == "queued" and resumed.error is None
+    execute(engine, real, run_id, client)
+    assert run_row(engine, run_id).status == "succeeded"
+    assert chapters(engine, pid) == 1

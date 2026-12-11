@@ -151,6 +151,8 @@ class RightsGrantCreate(BaseModel):
     basis: RightsBasis
     providers: list[Hostname] = Field(min_length=1, max_length=10)
     attestation: str = Field(max_length=2000)
+    # Required for LICENSE and WRITTEN_PERMISSION: where the proof is kept.
+    evidence_ref: str | None = Field(default=None, max_length=1000)
     # Omit for a grant that lasts until it is revoked.
     expires_days: int | None = Field(default=None, ge=1, le=3650, strict=True)
 
@@ -163,6 +165,13 @@ class RightsGrantCreate(BaseModel):
             raise ValueError("Lời xác nhận cần ít nhất 10 ký tự không phải khoảng trắng.")
         return value
 
+    @field_validator("evidence_ref")
+    @classmethod
+    def _evidence_is_storable(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Nơi lưu bằng chứng chứa ký tự không hợp lệ.")
+        return value
+
 
 class RightsGrantOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -172,6 +181,7 @@ class RightsGrantOut(BaseModel):
     permitted_ops: list[str]
     allowed_providers: list[str]
     attestation_text: str
+    evidence_ref: str | None
     created_by: str
     created_at: datetime
     expires_at: datetime | None

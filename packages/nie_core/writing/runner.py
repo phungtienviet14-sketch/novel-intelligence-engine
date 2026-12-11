@@ -20,6 +20,7 @@ from nie_core.db.models import WritingProject, WritingRun
 from nie_core.domain.enums import RunStatus, WritingStatus
 from nie_core.llm.budget import BudgetedLlm, effective_budget
 from nie_core.llm.factory import make_client
+from nie_core.llm.rights import RightsDenied
 from nie_core.llm.types import (
     BudgetExceeded,
     LeaseLost,
@@ -146,6 +147,23 @@ def _hold(
             return
         run.status = RunStatus.WAITING_FOR_INPUT.value
         run.held_chapter_json = {"number": held.number, **held.payload}
+        run.heartbeat_at = func.now()
+        project = session.get(WritingProject, run.project_id)
+        if project is not None:
+            project.status = WritingStatus.IDLE.value
+        session.commit()
+
+
+def _wait_for_rights(
+    session_factory: sessionmaker[Session], run_id: uuid.UUID, message: str, epoch: int
+) -> None:
+    """Park the run, not cancel it: starting it again after a new grant resumes the work."""
+    with session_factory() as session:
+        run = session.get(WritingRun, run_id)
+        if run is None or run.lease_epoch != epoch:
+            return
+        run.status = RunStatus.WAITING_FOR_INPUT.value
+        run.error = redact(message)[:2000]
         run.heartbeat_at = func.now()
         project = session.get(WritingProject, run.project_id)
         if project is not None:
@@ -293,6 +311,10 @@ def execute_run(
                 _release(
                     session_factory, run_id, held_epoch
                 )  # scene drafts are kept; another start resumes
+                return
+            except RightsDenied as exc:
+                engine.log("blocked_rights", str(exc), number)
+                _wait_for_rights(session_factory, run_id, str(exc), held_epoch)
                 return
             except LlmFatalError as exc:
                 engine.log("run_error", f"Lỗi không thể thử lại: {exc}", number)

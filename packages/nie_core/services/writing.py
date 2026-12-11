@@ -23,6 +23,7 @@ from nie_core.db.models import (
 from nie_core.domain.enums import RunStatus, WritingStatus
 from nie_core.errors import ConflictError, NotFoundError
 from nie_core.llm.budget import effective_budget
+from nie_core.llm.rights import has_active_grant
 from nie_core.schemas.writing import (
     BibleOut,
     ChapterItem,
@@ -187,15 +188,40 @@ def project_overview(session: Session, project_id: uuid.UUID, ceiling: float) ->
     return overview(session, get_project(session, project_id), ceiling)
 
 
-def start_run(session: Session, project_id: uuid.UUID, chapters: int) -> RunOut:
+def start_run(
+    session: Session, project_id: uuid.UUID, chapters: int, *, provider: str | None = None
+) -> RunOut:
+    """Queue a run, or resume the one waiting for rights.
+
+    ``provider`` is the external host the run would send to; None when nothing leaves.
+    """
     first = get_project(session, project_id).first_chapter
     if not first <= chapters < first + MAX_CHAPTERS_PER_RUN:
         raise ConflictError(
             f"Truyện này viết từ chương {first}. Nhập số từ {first} đến "
             f"{first + MAX_CHAPTERS_PER_RUN - 1}."
         )
-    run = WritingRun(project_id=project_id, target_chapters=chapters)
-    session.add(run)
+    if provider is not None and not has_active_grant(session, project_id, provider):
+        raise ConflictError(
+            f"Chưa có quyền gửi nội dung truyện này tới '{provider}'. Ghi quyền trước đã."
+        )
+    run = session.scalar(
+        select(WritingRun)
+        .where(
+            WritingRun.project_id == project_id,
+            WritingRun.status == RunStatus.WAITING_FOR_INPUT.value,
+            WritingRun.held_chapter_json.is_(None),
+        )
+        .with_for_update()
+    )
+    if run is None:
+        run = WritingRun(project_id=project_id, target_chapters=chapters)
+        session.add(run)
+    else:  # it stopped for lack of rights; scene drafts written so far are reused
+        run.target_chapters = chapters
+        run.status = RunStatus.QUEUED.value
+        run.worker_id = None
+        run.error = None
     try:
         session.commit()
     except IntegrityError as exc:

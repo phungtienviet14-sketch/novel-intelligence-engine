@@ -105,7 +105,7 @@ function statusRow(label, value, cls) {
   return el("div", { className: "stat" }, el("span", { className: "muted", textContent: label }), el("span", { className: cls || "", textContent: value }));
 }
 const STATUS_VI = { created: "mới tạo", active: "đang viết", idle: "nghỉ", budget_exhausted: "hết ngân sách", failed: "lỗi",
-  queued: "đang chờ", running: "đang chạy", succeeded: "xong", cancelled: "đã dừng" };
+  queued: "đang chờ", running: "đang chạy", succeeded: "xong", cancelled: "đã dừng", waiting_for_input: "chờ bạn" };
 
 async function refresh() {
   if (!pid) return;
@@ -131,6 +131,7 @@ async function refresh() {
       );
     }
     if (run && run.error) box.append(el("div", { className: "warn", textContent: run.error }));
+    if (run && run.status === "waiting_for_input") box.append(...waitingPanel(p.id, run));
     if (targetFor !== pid) {
       targetFor = pid;
       $("target").value = p.first_chapter === 1 ? 5 : p.first_chapter + p.chapters_written;
@@ -148,6 +149,34 @@ async function refresh() {
     const decisions = await api("/projects/" + pid + "/decisions?limit=12");
     $("decisions").replaceChildren(...decisions.map((d) => el("div", { className: "dec", textContent: (d.chapter_number ? "ch." + d.chapter_number + " · " : "") + d.kind + ": " + d.detail })));
   } catch (e) { say(e.message, "warn"); }
+}
+
+// A waiting run needs the owner: either a chapter failed review, or the right to send was withdrawn.
+function waitingPanel(projectId, run) {
+  const held = run.held_chapter;
+  if (!held) return [el("div", { className: "muted", textContent: "Ghi lại quyền ở khối bên dưới, rồi bấm “Viết đến chương này” để viết tiếp." })];
+  const view = el("button", { type: "button", textContent: "Đọc bản nháp" });
+  view.onclick = () => {
+    const box = el("div", { className: "text" }, el("h3", { textContent: "Bản nháp chương " + held.number + ": " + held.title }));
+    held.body.split(/\n{2,}/).forEach((para) => box.append(el("p", { textContent: para })));
+    $("reader").replaceChildren(box);
+  };
+  const decide = (action, label) => {
+    const b = el("button", { type: "button", textContent: label });
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api("/projects/" + projectId + "/runs/held", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+        say("Đã ghi quyết định.", "ok"); refresh();
+      } catch (err) { say(err.message, "warn"); b.disabled = false; }
+    };
+    return b;
+  };
+  return [
+    el("div", { className: "warn", textContent: "Chương " + held.number + " chưa qua kiểm tra, đang chờ bạn quyết định:" }),
+    ...held.issues.map((i) => el("div", { className: "dec", textContent: i.code + ": " + i.detail })),
+    el("div", { style: "display:flex; gap:6px; flex-wrap:wrap" }, view, decide("accept", "Nhận chương này"), decide("rewrite", "Viết lại chương")),
+  ];
 }
 
 // Rights: a story leaves this machine only under a grant that names the configured provider.
@@ -176,7 +205,7 @@ function grantedView(projectId, active) {
   const views = active.map((g) => el("p", {},
     el("span", { className: "ok", textContent: "Đã cho phép gửi tới " + provider.host + ". " }),
     el("span", { textContent: (BASIS_VI[g.basis] || g.basis) + (g.expires_at ? ", đến ngày " + new Date(g.expires_at).toLocaleDateString("vi-VN") : ", đến khi thu hồi") + ". " }),
-    el("span", { className: "muted", textContent: "“" + g.attestation_text + "”" })));
+    el("span", { className: "muted", textContent: "“" + g.attestation_text + "”" + (g.evidence_ref ? " · bằng chứng: " + g.evidence_ref : "") })));
   const button = el("button", { type: "button", textContent: "Thu hồi quyền" });
   button.onclick = async () => {
     try {
@@ -202,8 +231,10 @@ function grantForm(p) {
     el("option", { value: "", textContent: "— Bạn được phép theo cách nào? —" }),
     ...["LICENSE", "WRITTEN_PERMISSION", "PUBLIC_DOMAIN", "RESEARCH_EXCEPTION"].map((v) => el("option", { value: v, textContent: BASIS_VI[v] })));
   const proof = el("textarea", { name: "attestation", rows: 3, required: true, minLength: 10, maxLength: 2000, placeholder: "Ai cho phép, bằng cách nào, ngày nào" });
+  const evidence = el("input", { name: "evidence", maxLength: 1000, ariaLabel: "Nơi lưu bằng chứng", placeholder: "Bằng chứng lưu ở đâu (tệp, thư, đường dẫn)" });
+  basis.onchange = () => { evidence.required = basis.value === "LICENSE" || basis.value === "WRITTEN_PERMISSION"; };
   const submit = el("button", { type: "submit", className: "primary", textContent: "Cho phép gửi tới " + provider.host });
-  const form = el("form", {}, ...(continuation ? [basis, proof] : []), checkRow, expires, submit);
+  const form = el("form", {}, ...(continuation ? [basis, proof, evidence] : []), checkRow, expires, submit);
   form.onsubmit = async (e) => {
     e.preventDefault();
     const body = {
@@ -212,6 +243,7 @@ function grantForm(p) {
       attestation: continuation ? proof.value.trim() : "Tôi là tác giả của truyện này và cho phép gửi nội dung của nó tới " + provider.host + ".",
     };
     if (expires.value) body.expires_days = Number(expires.value);
+    if (continuation && evidence.value.trim()) body.evidence_ref = evidence.value.trim();
     submit.disabled = true;
     try {
       await api("/projects/" + p.id + "/rights", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

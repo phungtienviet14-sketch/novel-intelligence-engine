@@ -65,9 +65,13 @@ def get_project(
 
 @router.post("/projects/{project_id}/runs", response_model=RunOut, status_code=201)
 def start_run(
-    project_id: uuid.UUID, body: RunCreate, session: Session = Depends(get_session)
+    project_id: uuid.UUID,
+    body: RunCreate,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
 ) -> RunOut:
-    return service.start_run(session, project_id, body.chapters)
+    host = None if settings.llm_provider == "mock" else _provider_host(settings)
+    return service.start_run(session, project_id, body.chapters, provider=host)
 
 
 @router.post("/projects/{project_id}/runs/cancel", response_model=RunOut)
@@ -141,11 +145,14 @@ def get_chapter_trace(
     return service.chapter_trace(session, project_id, number)
 
 
+def _provider_host(settings: Settings) -> str:
+    # The same host name OpenAICompatClient hands to the rights gate.
+    return urlparse(settings.llm_base_url).hostname or "unknown"
+
+
 @router.get("/provider", response_model=ProviderOut)
 def get_provider(settings: Settings = Depends(get_settings_dep)) -> ProviderOut:
-    # The same host name OpenAICompatClient hands to the rights gate.
-    host = urlparse(settings.llm_base_url).hostname or "unknown"
-    return ProviderOut(host=host, external=settings.llm_provider != "mock")
+    return ProviderOut(host=_provider_host(settings), external=settings.llm_provider != "mock")
 
 
 # A grant opens the gate that lets a story leave the machine, and this API has no login: the
@@ -175,6 +182,7 @@ def grant_rights(
         attestation=body.attestation,
         created_by="api",
         expires_days=body.expires_days,
+        evidence_ref=body.evidence_ref,
     )
     return RightsGrantOut.model_validate(grant)
 

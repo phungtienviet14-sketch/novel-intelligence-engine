@@ -605,7 +605,12 @@ def test_rights_gate_and_egress_log(appdb):
 def test_rights_endpoints(appdb):
     pid = make_project(appdb.app)
     url = f"{BASE}/projects/{pid}/rights"
-    body = {"basis": "LICENSE", "providers": ["api.example.test"], "attestation": "Có giấy phép"}
+    body = {
+        "basis": "LICENSE",
+        "providers": ["api.example.test"],
+        "attestation": "Có giấy phép",
+        "evidence_ref": "hop-dong.pdf",
+    }
     with TestClient(create_app(llm_settings(appdb.app_url), appdb.app)) as client:
         assert client.post(url, json=body | {"expires_days": 1}).status_code == 201
         assert client.get(url).json()[0]["active"]

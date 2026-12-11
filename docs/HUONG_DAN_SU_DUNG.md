@@ -88,7 +88,7 @@ Mặc định không nội dung nào được gửi ra ngoài máy. Trước l�
 **Cách dễ nhất, ngay trên trang đọc:** chọn truyện, tìm khối **Quyền gửi nội dung** ở cột trái.
 
 - Truyện bạn tự sáng tác: tick **Tôi là tác giả truyện này**, chọn thời hạn, bấm **Cho phép gửi tới …**.
-- Truyện viết tiếp từ sách đã nạp: chọn bạn được phép theo cách nào, ghi ai cho phép, bằng cách nào, ngày nào, rồi tick lời cam đoan. Nếu không được người giữ bản quyền cho phép thì đừng điền.
+- Truyện viết tiếp từ sách đã nạp: chọn bạn được phép theo cách nào, ghi ai cho phép, bằng cách nào, ngày nào, và bằng chứng lưu ở đâu (bắt buộc với *giấy phép* và *cho phép bằng văn bản*), rồi tick lời cam đoan. Nếu không được người giữ bản quyền cho phép thì đừng điền.
 - Muốn rút lại: bấm **Thu hồi quyền**.
 
 **Cách khác, bằng lệnh:** dán khối sau vào PowerShell 7 (đổi tên truyện và lời xác nhận cho đúng):
@@ -110,6 +110,7 @@ Invoke-RestMethod $quyen -Method Post -ContentType "application/json; charset=ut
 | `basis` | `OWN_WORK` (truyện của bạn), `LICENSE` (có giấy phép), `PUBLIC_DOMAIN` (đã thuộc về công chúng), `WRITTEN_PERMISSION` (được cho phép bằng văn bản), `RESEARCH_EXCEPTION` (ngoại lệ cho nghiên cứu). Truyện viết tiếp từ sách đã nạp **không** được chọn `OWN_WORK` |
 | `providers` | Tên máy chủ trong `NIE_LLM_BASE_URL`, không kèm `https://` hay đường dẫn. Mặc định `api.deepseek.com` |
 | `attestation` | Lời xác nhận của bạn, ít nhất 10 ký tự không tính khoảng trắng |
+| `evidence_ref` | Bắt buộc với `LICENSE` và `WRITTEN_PERMISSION`: tên tệp, thư hoặc đường dẫn nơi lưu bằng chứng |
 | `expires_days` | Không bắt buộc: số ngày quyền còn hiệu lực (1–3650). Bỏ trống thì đến khi bạn thu hồi |
 
 Xem các quyền đã ghi (`active` là còn hiệu lực) và thu hồi (dùng lại `$quyen` ở trên):
@@ -119,7 +120,7 @@ Invoke-RestMethod $quyen
 Invoke-RestMethod $quyen -Method Delete
 ```
 
-Thu hồi chặn từ lệnh gọi AI kế tiếp; phần đã gửi đi thì không lấy lại được. Trang web khác mở trong trình duyệt không thể ghi hay thu hồi quyền thay bạn.
+Thu hồi chặn từ lệnh gọi AI kế tiếp; phần đã gửi đi thì không lấy lại được. Lượt đang viết sẽ chuyển sang **chờ bạn** chứ không mất: ghi lại quyền rồi bấm **Viết đến chương này** là viết tiếp. Trang web khác mở trong trình duyệt không thể ghi hay thu hồi quyền thay bạn.
 
 ### Chạy
 
@@ -152,7 +153,7 @@ Cột trái cho biết:
 
 ## 7. Chương có cờ ⚑
 
-Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái "chờ quyết định" để bạn nhận chương (gắn cờ ⚑), bắt viết lại, hoặc huỷ. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do cùng các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑) và **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
 
 ![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
 

@@ -157,6 +157,8 @@ Thấy lỗi chính tả hay câu gượng thì mở chương, bấm **Sửa ch�
 
 Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do cùng các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑) và **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
 
+Chương đã nhận với cờ ⚑ vẫn nằm trong truyện, và các chương sau vẫn đọc tóm tắt và đoạn cuối của nó. Riêng **sự kiện đã chốt và mạch truyện** rút ra từ chương đó thì không được đưa cho model, vì chúng chưa qua kiểm duyệt. Mạch truyện mà chương đó "giải quyết" vẫn được coi là đang mở.
+
 ![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
 
 | Mã | Ý nghĩa |

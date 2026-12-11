@@ -83,7 +83,15 @@ Bấm **Tạo**. Hiện chưa có chức năng sửa hay xóa truyện sau khi t
 
 ### Ghi quyền gửi nội dung (một lần cho mỗi truyện)
 
-Mặc định không nội dung nào được gửi ra ngoài máy. Trước lần viết thật đầu tiên của mỗi truyện, bạn phải xác nhận mình có quyền gửi nó cho nhà cung cấp AI. Chạy thử (`mock`) thì không cần. Trang đọc chưa có nút cho việc này, nên dán khối sau vào PowerShell 7 (đổi tên truyện và lời xác nhận cho đúng):
+Mặc định không nội dung nào được gửi ra ngoài máy. Trước lần viết thật đầu tiên của mỗi truyện, bạn phải xác nhận mình có quyền gửi nó cho nhà cung cấp AI. Chạy thử (`mock`) thì không cần.
+
+**Cách dễ nhất, ngay trên trang đọc:** chọn truyện, tìm khối **Quyền gửi nội dung** ở cột trái.
+
+- Truyện bạn tự sáng tác: tick **Tôi là tác giả truyện này**, chọn thời hạn, bấm **Cho phép gửi tới …**.
+- Truyện viết tiếp từ sách đã nạp: chọn bạn được phép theo cách nào, ghi ai cho phép, bằng cách nào, ngày nào, rồi tick lời cam đoan. Nếu không được người giữ bản quyền cho phép thì đừng điền.
+- Muốn rút lại: bấm **Thu hồi quyền**.
+
+**Cách khác, bằng lệnh:** dán khối sau vào PowerShell 7 (đổi tên truyện và lời xác nhận cho đúng):
 
 ```powershell
 $base = "http://127.0.0.1:8000/api/v1/writing/projects"

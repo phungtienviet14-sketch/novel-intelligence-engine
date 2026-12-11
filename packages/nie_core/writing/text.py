@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import re
 
+from nie_core.llm.types import clean_model_text
+
+__all__ = ["clean_model_text", "ends_cleanly", "words"]
+
 _WORD = re.compile(r"\w+", re.UNICODE)
 _TERMINAL = (".", "!", "?", "…", '"', "”", "»", ")", "’", "'")
 
@@ -16,8 +20,3 @@ def words(text: str) -> list[str]:
 def ends_cleanly(text: str) -> bool:
     """False when the text stops mid-sentence, the usual sign of a truncated model answer."""
     return text.rstrip().endswith(_TERMINAL)
-
-
-def clean_model_text(text: str) -> str:
-    """NUL bytes cannot be stored in PostgreSQL text columns."""
-    return text.replace("\x00", "")

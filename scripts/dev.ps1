@@ -10,7 +10,7 @@ Set-Location $root
 $env:PYTHONPATH = (@("packages", "apps/api/src", "workers/src") | ForEach-Object { Join-Path $root $_ }) -join [IO.Path]::PathSeparator
 
 switch ($Task) {
-    "infra"   { docker compose up -d postgres redis }
+    "infra"   { docker compose up -d postgres }
     "down"    { docker compose down }
     "status"  { docker compose ps }
     "sync"    { uv sync }

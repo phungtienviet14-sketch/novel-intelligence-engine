@@ -18,3 +18,6 @@ Fewer dependencies and one transactional store. We own the queue code and must t
 
 ## Revisit when
 Workflow complexity or throughput justifies a dedicated engine.
+
+## Amendment, 2026-12-11 (OD-07)
+Redis is removed. Nothing used it beyond a health check: one worker process bounds its own concurrency, and everything durable is in PostgreSQL. It comes back only if a second process that calls models needs a shared limit.

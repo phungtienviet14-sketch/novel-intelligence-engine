@@ -53,7 +53,7 @@ def ready(
     engine: Engine = Depends(get_engine_dep),
     settings: Settings = Depends(get_settings_dep),
 ) -> HealthResponse:
-    """Readiness: PostgreSQL and Redis must be reachable."""
+    """Readiness: PostgreSQL must be reachable."""
     body, ok = _build(engine, settings)
     if not ok:
         response.status_code = 503

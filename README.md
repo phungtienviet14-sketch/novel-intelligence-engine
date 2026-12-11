@@ -51,7 +51,7 @@ The API has no login. To keep a web page you visit from granting or revoking thr
 Copy-Item .env.example .env        # then set a password in POSTGRES_PASSWORD and NIE_DATABASE_URL
 
 # 2. Infrastructure
-.\scripts\dev.ps1 infra            # docker compose up -d postgres redis
+.\scripts\dev.ps1 infra            # docker compose up -d postgres
 
 # 3. Python environment and schema
 .\scripts\dev.ps1 sync             # uv sync
@@ -69,7 +69,7 @@ Copy-Item .env.example .env        # then set a password in POSTGRES_PASSWORD an
 Run everything in containers instead:
 
 ```powershell
-docker compose up -d --build       # postgres, redis, migrate, api, worker
+docker compose up -d --build       # postgres, migrate, api, worker
 docker compose ps
 ```
 

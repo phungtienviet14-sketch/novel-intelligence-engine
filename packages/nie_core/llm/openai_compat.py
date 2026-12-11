@@ -11,8 +11,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from nie_core.llm.types import LlmFatalError, LlmResult, LlmTransientError
-from nie_core.writing.text import clean_model_text
+from nie_core.llm.types import LlmFatalError, LlmResult, LlmTransientError, clean_model_text
 
 _REFUSED = {408, 409, 425, 429}  # retryable, and turned away before the model ran
 # httpx raises these before a byte of the request is sent

@@ -19,9 +19,9 @@ A Writing Project may reference an Analysis Project for research. It never write
 
 ```text
 Browser (React + TS)  --->  API (FastAPI, :8000)  --->  PostgreSQL 16 + pgvector (:5432)
-                                  |                         ^
-                                  v                         |
-                              Redis (:6379)  <---  Worker (python -m nie_worker.main)
+                                                            ^
+                                                            |
+                                                   Worker (python -m nie_worker.main)
                                                             |
                                                             v
                                                    External LLM / embedding APIs
@@ -30,7 +30,6 @@ Browser (React + TS)  --->  API (FastAPI, :8000)  --->  PostgreSQL 16 + pgvector
 - One Docker image runs both `api` and `worker` with different commands.
 - All published ports bind to `127.0.0.1`.
 - PostgreSQL holds all durable state: domain data, jobs, run state, checkpoints.
-- Redis holds only recoverable data: the global LLM concurrency semaphore, rate-limit counters, wake-up notifications, caches.
 - Source files live on the local filesystem under `data/originals/` (read-only after import). Generated manuscripts export under `data/exports/`.
 
 ## 3. Layers and module boundaries
@@ -55,7 +54,7 @@ Prompts live in `prompts/` with explicit version headers. Model aliases and pric
 |---|---|---|
 | `packages/nie_core/<module>/` | Same path. Import path `nie_core.<module>`. Package roots are put on `PYTHONPATH` (`packages`, `apps/api/src`, `workers/src`). | No multi-root editable install needed. Works the same in Docker. |
 | LangGraph for workflows | Explicit persisted state machine (ADR-010) | Addendum 05 allows an equivalent. Fewer moving parts, fully testable, no dependency on node internals. |
-| Redis + a worker framework | PostgreSQL job table with `FOR UPDATE SKIP LOCKED` leases. Redis for the semaphore and notifications (ADR-010) | Durability and resume come from PostgreSQL, which is already required. |
+| Redis + a worker framework | PostgreSQL job table with `FOR UPDATE SKIP LOCKED` leases. No Redis: concurrency is bounded inside the worker process (ADR-010, amended) | Durability and resume come from PostgreSQL, which is already required. |
 | LiteLLM behind the interface | Internal gateway with `httpx` adapters (OpenAI-compatible, Anthropic Messages) and a mock. A LiteLLM adapter can be added without touching callers (ADR-004). | Avoids a heavy dependency tree on a new Python version. |
 
 ## 5. Data and invariants
@@ -73,7 +72,7 @@ Prompts live in `prompts/` with explicit version headers. Model aliases and pric
 
 ## 6. Concurrency and resource budget
 
-Global limits (enforced across API and worker processes through the Redis semaphore): 2 concurrent LLM calls, 1 deep-reasoning workflow, 2 extraction workers, 2 parser workers, 1 active analysis project. Container caps follow blueprint §2.1. The Docker VM currently exposes about 7.6 GB, so caps are not raised without measurement.
+Global limits (enforced inside the single worker process): 2 concurrent LLM calls, 1 deep-reasoning workflow, 2 extraction workers, 2 parser workers, 1 active analysis project. Container caps follow blueprint §2.1. The Docker VM currently exposes about 7.6 GB, so caps are not raised without measurement.
 
 ## 7. Phase map
 

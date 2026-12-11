@@ -1,4 +1,4 @@
-"""Shared fixtures. Integration tests need ``docker compose up -d postgres redis``."""
+"""Shared fixtures. Integration tests need ``docker compose up -d postgres``."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def recreate_database(url: str) -> None:
             conn.execute(text(f'CREATE DATABASE "{name}"'))
     except OperationalError as exc:
         pytest.exit(
-            "PostgreSQL is not reachable. Start it with: docker compose up -d postgres redis "
+            "PostgreSQL is not reachable. Start it with: docker compose up -d postgres "
             f"({type(exc).__name__})",
             returncode=2,
         )

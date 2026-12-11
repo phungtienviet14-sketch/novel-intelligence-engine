@@ -357,3 +357,18 @@ def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None
     session.execute(
         delete(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
     )
+
+
+def seed_canon(
+    session: Session,
+    project_id: uuid.UUID,
+    *,
+    chapter: int,
+    facts: list[str],
+    threads: list[str],
+) -> None:
+    """Canon a continuation starts from, read out of the source book. The caller commits."""
+    for fact in facts:
+        session.add(CanonFact(project_id=project_id, fact=fact, source_chapter=chapter))
+    for thread in threads:
+        session.add(CanonThread(project_id=project_id, thread=thread, opened_chapter=chapter))

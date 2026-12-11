@@ -17,8 +17,6 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from nie_core.db.models import (
-    CanonFact,
-    CanonThread,
     ModelInvocation,
     NovelProject,
     NovelSource,
@@ -30,6 +28,7 @@ from nie_core.db.models import (
 from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.types import LlmFatalError, LlmFormatError, LlmTransientError
 from nie_core.source import prompts
+from nie_core.writing import store
 from nie_core.writing.jsonutil import extract_json
 from nie_core.writing.prompts import brief_text
 
@@ -339,16 +338,13 @@ class SourceStudy:
                     "continuation_of": title,
                     "source_summaries": [[n, s] for n, s in summaries],
                 }
-                for fact in _strings(canon.get("facts"), 80):
-                    session.add(
-                        CanonFact(project_id=self.project_id, fact=fact, source_chapter=first - 1)
-                    )
-                for thread in _strings(canon.get("threads"), 30):
-                    session.add(
-                        CanonThread(
-                            project_id=self.project_id, thread=thread, opened_chapter=first - 1
-                        )
-                    )
+                store.seed_canon(
+                    session,
+                    self.project_id,
+                    chapter=first - 1,
+                    facts=_strings(canon.get("facts"), 80),
+                    threads=_strings(canon.get("threads"), 30),
+                )
             session.commit()
             result = project.bible_md or bible
         self.log("study_done", f"Đã dựng bible từ truyện gốc; viết tiếp từ chương {first}.")

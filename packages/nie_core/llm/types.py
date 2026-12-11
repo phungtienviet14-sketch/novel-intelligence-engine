@@ -6,6 +6,11 @@ from dataclasses import dataclass
 from typing import Protocol
 
 
+def clean_model_text(text: str) -> str:
+    """NUL bytes cannot be stored in PostgreSQL text columns."""
+    return text.replace("\x00", "")
+
+
 class LlmError(Exception):
     """Base class for provider-side failures."""
 

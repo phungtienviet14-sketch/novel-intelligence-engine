@@ -2,8 +2,9 @@ import uuid
 
 from nie_core.db.session import make_session_factory
 from nie_core.llm.mock import MockLlm
+from nie_core.writing import store
 from nie_core.writing.runner import claim_run, execute_run
-from tests.integration.test_writing_engine import llm_settings
+from tests.integration.test_writing_engine import llm_settings, make_project
 
 BASE = "/api/v1/writing"
 
@@ -106,3 +107,32 @@ def test_reader_page_is_served(client):
     assert "text/html" in page.headers["content-type"]
     assert "Novel Intelligence Engine" in page.text
     assert client.get("/", follow_redirects=False).status_code in (302, 307)
+
+
+def test_a_correction_keeps_the_earlier_text(client, engine):
+    pid = make_project(engine)
+    with make_session_factory(engine)() as s:
+        store.commit_chapter(
+            s,
+            project_id=pid,
+            number=1,
+            title="Một",
+            body="Chữ cũ ở đây.",
+            summary="x",
+            facts=["Lan còn sống"],
+            threads_opened=[],
+            threads_closed=[],
+            flags={},
+        )
+    url = f"/api/v1/writing/projects/{pid}/chapters/1"
+    assert client.put(url, json={"body": "Chữ cũ ở đây."}).status_code == 409
+    changed = client.put(url, json={"body": "Chữ mới ở đây nhé.", "reason": "sửa câu"})
+    assert changed.status_code == 200 and changed.json()["word_count"] == 5
+    assert client.get(url).json()["body"] == "Chữ mới ở đây nhé."
+    revisions = client.get(f"{url}/revisions").json()
+    assert [(r["revision"], r["body"], r["reason"]) for r in revisions] == [
+        (1, "Chữ cũ ở đây.", "sửa câu")
+    ]
+    foreign = {"Origin": "https://evil.example"}
+    assert client.put(url, json={"body": "x"}, headers=foreign).status_code == 403
+    assert client.put(url.replace("/1", "/9"), json={"body": "x"}).status_code == 404

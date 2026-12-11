@@ -262,9 +262,34 @@ async function readChapter(n) {
     box.append(el("h2", { textContent: "Cờ tự động" }));
     c.issues.forEach((i) => box.append(el("div", { className: "dec " + (i.blocking ? "warn" : ""), textContent: i.code + ": " + i.detail })));
   }
+  const edit = el("button", { type: "button", textContent: "Sửa chương" });
+  edit.onclick = () => editChapter(pid, c);
+  box.append(el("div", { style: "margin-top:16px" }, edit));
   $("reader").replaceChildren(box);
   window.scrollTo(0, 0);
   refresh();
+}
+
+// Fix wording in a written chapter. The earlier text is kept; facts of the story do not change.
+function editChapter(projectId, c) {
+  const title = el("input", { value: c.title, maxLength: 300, ariaLabel: "Tên chương", style: "width:100%" });
+  const body = el("textarea", { value: c.body, rows: 28, ariaLabel: "Nội dung chương", style: "width:100%; resize:vertical" });
+  const reason = el("input", { maxLength: 300, ariaLabel: "Lý do sửa", placeholder: "Lý do sửa (không bắt buộc)", style: "width:100%" });
+  const save = el("button", { type: "button", className: "primary", textContent: "Lưu" });
+  const cancel = el("button", { type: "button", textContent: "Thôi" });
+  cancel.onclick = () => readChapter(c.number);
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api("/projects/" + projectId + "/chapters/" + c.number, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title.value.trim() || c.title, body: body.value, reason: reason.value.trim() }) });
+      say("Đã lưu. Bản cũ vẫn được giữ.", "ok"); readChapter(c.number);
+    } catch (err) { say(err.message, "warn"); save.disabled = false; }
+  };
+  $("reader").replaceChildren(el("div", { className: "text" },
+    el("h3", { textContent: "Sửa chương " + c.number }),
+    el("p", { className: "muted", textContent: "Chỉ nên sửa câu chữ: các sự kiện hệ thống đã ghi nhớ từ chương này không đổi theo." }),
+    title, body, reason, el("div", { style: "display:flex; gap:6px; margin-top:8px" }, save, cancel)));
 }
 
 $("proj").onchange = (e) => { pid = e.target.value; openChapter = null; rightsKey = null; $("rights").hidden = true; $("reader").replaceChildren(el("p", { className: "muted", textContent: "Chọn một chương để đọc." })); refresh(); };

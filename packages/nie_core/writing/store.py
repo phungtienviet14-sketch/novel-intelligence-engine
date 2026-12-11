@@ -20,6 +20,7 @@ from nie_core.db.models import (
     CanonThread,
     Chapter,
     ChapterPlan,
+    ChapterRevision,
     DecisionLog,
     SceneDraft,
     SourceChapter,
@@ -368,6 +369,48 @@ def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None
     session.execute(
         delete(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
     )
+
+
+def correct_chapter(
+    session: Session,
+    project_id: uuid.UUID,
+    number: int,
+    *,
+    body: str,
+    title: str | None = None,
+    reason: str = "",
+) -> bool:
+    """Change a committed chapter's text, keeping what it said. The caller commits.
+
+    The canon facts and threads stay as they are: this is for fixing wording, not events.
+    Returns False when the chapter does not exist.
+    """
+    chapter = session.scalar(
+        select(Chapter)
+        .where(Chapter.project_id == project_id, Chapter.number == number)
+        .with_for_update()
+    )
+    if chapter is None:
+        return False
+    previous = session.scalar(
+        select(func.count())
+        .select_from(ChapterRevision)
+        .where(ChapterRevision.project_id == project_id, ChapterRevision.chapter_number == number)
+    )
+    session.add(
+        ChapterRevision(
+            project_id=project_id,
+            chapter_number=number,
+            revision=(previous or 0) + 1,
+            title=chapter.title,
+            body=chapter.body,
+            reason=reason[:300],
+        )
+    )
+    chapter.body = body
+    chapter.title = (title or chapter.title)[:300]
+    chapter.word_count = len(words(body))
+    return True
 
 
 def seed_canon(

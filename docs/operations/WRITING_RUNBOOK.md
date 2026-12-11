@@ -143,6 +143,8 @@ again. Run the drill about once a month. Old snapshots are never deleted by thes
 
 - Cost per role and model: `GET /api/v1/writing/projects/{id}/usage`
 - Why a choice was made: decision log in the reader or `/decisions`
+- Fix wording in a written chapter: "Sửa chương" in the reader, or `PUT .../chapters/{n}`; earlier
+  texts are at `.../chapters/{n}/revisions`. Canon facts and threads are not changed by this.
 - Every model call behind a chapter: `GET /api/v1/writing/projects/{id}/chapters/{n}/trace`
 - Which code, prompts and models made a call: `release_id` in the trace, then
   `GET /api/v1/writing/releases/{release_id}`. A changed deployment gives a new release by itself.

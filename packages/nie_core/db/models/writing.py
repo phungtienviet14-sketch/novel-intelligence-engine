@@ -363,6 +363,28 @@ class CallCheckpoint(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ChapterRevision(Base):
+    """What a chapter said before a correction. Rows are only ever added."""
+
+    __tablename__ = "chapter_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "chapter_number", "revision", name="uq_chapter_revisions_project_id"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    chapter_number: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(String(300), server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class BudgetAccount(Base):
     """Single-row account serialising reservations (the row lock is the mutex)."""
 

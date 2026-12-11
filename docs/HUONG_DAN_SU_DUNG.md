@@ -151,6 +151,8 @@ Cột trái cho biết:
 - **Chi phí:** đã dùng / trần. Số này tính theo giá giờ cao điểm, không trừ giảm giá cache, nên thường cao hơn hóa đơn thật.
 - **Nhật ký quyết định:** hệ thống đã chọn gì, sửa gì và vì sao.
 
+Thấy lỗi chính tả hay câu gượng thì mở chương, bấm **Sửa chương** ở cuối, sửa rồi **Lưu**. Bản cũ vẫn được giữ. Chỉ nên sửa câu chữ: những sự kiện hệ thống đã ghi nhớ từ chương đó không đổi theo, nên nếu muốn đổi tình tiết thì bỏ chương và viết lại.
+
 ## 7. Chương có cờ ⚑
 
 Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do cùng các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑) và **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.

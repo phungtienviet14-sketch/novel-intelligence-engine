@@ -17,8 +17,10 @@ from nie_api.dependencies import (
 from nie_core.config import Settings
 from nie_core.schemas.writing import (
     BibleOut,
+    ChapterCorrection,
     ChapterItem,
     ChapterOut,
+    ChapterRevisionOut,
     DecisionOut,
     HeldDecision,
     InvocationOut,
@@ -137,6 +139,32 @@ def get_usage(
 @router.get("/projects/{project_id}/bible", response_model=BibleOut)
 def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) -> BibleOut:
     return service.bible(session, project_id)
+
+
+# The API has no login: like the rights writes, refuse what another origin could send.
+@router.put(
+    "/projects/{project_id}/chapters/{number}",
+    response_model=ChapterOut,
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def correct_chapter(
+    project_id: uuid.UUID,
+    body: ChapterCorrection,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> ChapterOut:
+    return service.correct_chapter(session, project_id, number, body)
+
+
+@router.get(
+    "/projects/{project_id}/chapters/{number}/revisions", response_model=list[ChapterRevisionOut]
+)
+def get_chapter_revisions(
+    project_id: uuid.UUID,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> list[ChapterRevisionOut]:
+    return service.chapter_revisions(session, project_id, number)
 
 
 @router.get("/projects/{project_id}/chapters/{number}/trace", response_model=list[InvocationOut])

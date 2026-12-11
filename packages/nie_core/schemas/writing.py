@@ -240,3 +240,28 @@ class ReleaseOut(BaseModel):
     release_id: str
     manifest_json: dict[str, Any]
     created_at: datetime
+
+
+class ChapterCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=200_000)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    reason: str = Field(default="", max_length=300)
+
+    @field_validator("body", "title", "reason")
+    @classmethod
+    def _storable(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:  # PostgreSQL text cannot hold it
+            raise ValueError("Văn bản chứa ký tự không hợp lệ.")
+        return value
+
+
+class ChapterRevisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    revision: int
+    title: str
+    body: str
+    reason: str
+    created_at: datetime

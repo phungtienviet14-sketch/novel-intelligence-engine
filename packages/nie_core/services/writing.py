@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from nie_core.config import Settings
 from nie_core.db.models import (
     Chapter,
+    ChapterRevision,
     DecisionLog,
     HarnessRelease,
     ModelInvocation,
@@ -27,8 +28,10 @@ from nie_core.llm.budget import effective_budget
 from nie_core.llm.rights import has_active_grant
 from nie_core.schemas.writing import (
     BibleOut,
+    ChapterCorrection,
     ChapterItem,
     ChapterOut,
+    ChapterRevisionOut,
     DecisionOut,
     HeldChapterOut,
     InvocationOut,
@@ -310,6 +313,40 @@ def get_chapter(session: Session, project_id: uuid.UUID, number: int) -> Chapter
         summary=chapter.summary,
         issues=list((chapter.flags_json or {}).get("issues") or []),
     )
+
+
+def correct_chapter(
+    session: Session, project_id: uuid.UUID, number: int, change: ChapterCorrection
+) -> ChapterOut:
+    before = get_chapter(session, project_id, number)
+    if change.body == before.body and change.title in (None, before.title):
+        raise ConflictError("Không có gì thay đổi.")
+    store.correct_chapter(
+        session,
+        project_id,
+        number,
+        body=change.body,
+        title=change.title,
+        reason=change.reason,
+    )
+    store.add_decision(
+        session, project_id, "chapter_corrected", change.reason or "Chủ truyện sửa chữ.", number
+    )
+    session.commit()
+    return get_chapter(session, project_id, number)
+
+
+def chapter_revisions(
+    session: Session, project_id: uuid.UUID, number: int
+) -> list[ChapterRevisionOut]:
+    """Earlier texts of a chapter, newest first."""
+    get_project(session, project_id)
+    rows = session.scalars(
+        select(ChapterRevision)
+        .where(ChapterRevision.project_id == project_id, ChapterRevision.chapter_number == number)
+        .order_by(ChapterRevision.revision.desc())
+    )
+    return [ChapterRevisionOut.model_validate(row) for row in rows]
 
 
 def list_decisions(session: Session, project_id: uuid.UUID, limit: int = 100) -> list[DecisionOut]:

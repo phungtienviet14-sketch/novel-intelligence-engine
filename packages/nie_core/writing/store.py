@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -78,6 +78,39 @@ def _same_thread(closed: str, thread: str) -> bool:
     return len(shorter) >= MIN_CLOSE_MATCH_CHARS and shorter in longer
 
 
+def _flagged_chapters(project_id: uuid.UUID) -> Select[int]:
+    return select(Chapter.number).where(
+        Chapter.project_id == project_id,
+        Chapter.flags_json["accepted_with_flags"].astext == "true",
+    )
+
+
+def _clean_facts(project_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """Facts that may be given to a model.
+
+    A chapter accepted with flags failed review, so nothing it claims is canon. Its rows are
+    kept and filtered out when read. Canon read from a source book belongs to no row in
+    ``chapters`` and always passes.
+    """
+    return (
+        CanonFact.project_id == project_id,
+        CanonFact.source_chapter.not_in(_flagged_chapters(project_id)),
+    )
+
+
+def _open_threads(project_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """Open story threads, by the same rule as :func:`_clean_facts`.
+
+    A flagged chapter neither opens nor closes a thread: one it "closed" is still open.
+    """
+    flagged = _flagged_chapters(project_id)
+    return (
+        CanonThread.project_id == project_id,
+        CanonThread.opened_chapter.not_in(flagged),
+        or_(CanonThread.closed_chapter.is_(None), CanonThread.closed_chapter.in_(flagged)),
+    )
+
+
 def canon_snapshot(
     session: Session,
     project_id: uuid.UUID,
@@ -95,17 +128,13 @@ def canon_snapshot(
     ).all()
     facts = session.scalars(
         select(CanonFact.fact)
-        .where(CanonFact.project_id == project_id, CanonFact.source_chapter < upto)
+        .where(*_clean_facts(project_id), CanonFact.source_chapter < upto)
         .order_by(CanonFact.source_chapter.desc(), CanonFact.created_at.desc())
         .limit(max_facts)
     ).all()
     threads = session.scalars(
         select(CanonThread.thread)
-        .where(
-            CanonThread.project_id == project_id,
-            CanonThread.closed_chapter.is_(None),
-            CanonThread.opened_chapter < upto,
-        )
+        .where(*_open_threads(project_id), CanonThread.opened_chapter < upto)
         .order_by(CanonThread.opened_chapter.desc(), CanonThread.created_at.desc(), CanonThread.id)
         .limit(max_threads)
     ).all()
@@ -289,11 +318,11 @@ def commit_chapter(
             session.rollback()
             return False
 
+        # Compare with clean canon only: what a flagged chapter claimed must not stop a later
+        # chapter from establishing it, or the claim would stay hidden for good.
         known = {
             f.lower()
-            for f in session.scalars(
-                select(CanonFact.fact).where(CanonFact.project_id == project_id)
-            )
+            for f in session.scalars(select(CanonFact.fact).where(*_clean_facts(project_id)))
         }
         for fact in _clean_list(facts, MAX_FACTS_PER_CHAPTER):
             if fact.lower() not in known:
@@ -301,9 +330,7 @@ def commit_chapter(
                 session.add(CanonFact(project_id=project_id, fact=fact, source_chapter=number))
         # Threads that were open before this chapter; only these can be closed by it.
         open_threads = session.execute(
-            select(CanonThread.id, CanonThread.thread).where(
-                CanonThread.project_id == project_id, CanonThread.closed_chapter.is_(None)
-            )
+            select(CanonThread.id, CanonThread.thread).where(*_open_threads(project_id))
         ).all()
         open_keys = {text.casefold() for _, text in open_threads}
         for thread in _clean_list(threads_opened, MAX_THREADS_PER_CHAPTER):

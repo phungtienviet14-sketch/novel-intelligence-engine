@@ -878,7 +878,7 @@ Không tạo `rights_grants` → trạng thái dẫn xuất `UNKNOWN` → không
 Đây là chương không qua gate nhưng đã vào canon (`packages/nie_core/writing/engine.py:477-499`). Từ P1, fact/thread của các chương này đã bị loại khỏi context (`15-implementation-roadmap.md`).
 
 - Giữ nguyên văn bản trong `chapters` (không xoá công sức người dùng), commit `LEGACY_AUTO`.
-- Fact của chương đó nhập ở `PROPOSED` (ngoài snapshot); thread mở bởi chương đó ở `DEFERRED`.
+- Fact của chương đó nhập ở `PROPOSED` (ngoài snapshot); thread mở bởi chương đó ở `DEFERRED`; thread mà chương đó "đóng" thì vẫn mở (lệnh đóng cũng chưa được duyệt, `15-implementation-roadmap.md` mục 1.10).
 - **Không** tạo draft và không chèn hàng `chapters` thứ hai: `findings` từ `flags_json.issues` gắn vào chương đã có (`draft_id` NULL, `chapter_id`; `blocking` → `BLOCKER`, còn lại `MINOR`; `detector_id='legacy.flag'`).
 - Nhánh chứa ít nhất một chương như vậy được đặt `FROZEN`. Mở lại: với từng chương, chủ dự án thực hiện "acknowledge legacy chapter" — một commit `CORRECTION` do người, được phép trên nhánh `FROZEN`, dismiss finding kèm lý do, nâng fact lên `ACCEPTED`; chương cuối cùng được acknowledge thì nhánh về `ACTIVE` trong cùng transaction. Cách khác: tạo nhánh retcon fork trước chương đó (`06` mục 7).
 

@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from sqlalchemy.engine import Engine
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from nie_api.routers import health, projects, writing
+from nie_api.routers import evaluation, health, projects, writing
 from nie_core import __version__
 from nie_core.config import Settings, get_settings
 from nie_core.db.session import make_engine, make_session_factory
@@ -148,6 +148,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     app.include_router(health.router, prefix="/api/v1")
     app.include_router(projects.router, prefix="/api/v1")
     app.include_router(writing.router, prefix="/api/v1")
+    app.include_router(evaluation.router, prefix="/api/v1")
 
     @app.get("/reader", include_in_schema=False)
     def reader() -> FileResponse:

@@ -60,6 +60,8 @@ TABLE_GRANTS: dict[str, str] = {
     "assertions": "SELECT, INSERT, UPDATE (retracted_commit_id)",
     "evidence_refs": "SELECT, INSERT",
     "planning_artifacts": "SELECT, INSERT",
+    "evaluation_pairs": "SELECT, INSERT",
+    "evaluation_ratings": "SELECT, INSERT",
 }
 _SEQUENCES = ("decision_log_id_seq", "egress_events_id_seq")
 _FUNCTIONS = (

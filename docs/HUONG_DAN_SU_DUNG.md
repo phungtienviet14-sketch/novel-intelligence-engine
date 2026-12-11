@@ -157,6 +157,8 @@ Nút **Hồ sơ nhân vật** liệt kê những gì các chương đã nói v�
 
 **Chọn hướng truyện.** Khi tạo truyện, tick "Cho tôi chọn hướng truyện trước khi viết"; hoặc giữa chừng bấm **Xin hướng đi mới**. Truyện sẽ dừng trước chương kế tiếp, đưa ra 3 hướng. Chọn một hướng (có thể thêm ý của bạn) và truyện viết tiếp theo hướng đó. Việc này tốn thêm một lượt gọi model. Khi viết lại chương bị giữ, bạn có thể ghi điều muốn khác đi. Trong **Hồ sơ nhân vật**, bấm **Gỡ (ghi sai)** để bỏ một điều không đúng.
 
+**Chấm so sánh mù và số liệu chất lượng.** Nút **Chấm so sánh mù** cho bạn đọc hai bản không có nhãn, ở thứ tự ngẫu nhiên, rồi chọn bản hay hơn. Muốn so sánh hai cách viết, tạo cặp bằng POST `/api/v1/writing/projects/<id>/study/pairs` (case_label, arm_a, arm_b, text_a, text_b). Dưới 30 lượt chấm mỗi nhóm thì trang tự ghi rằng chưa kết luận được. Cùng trang có số liệu đọc từ sổ chi phí, không tốn thêm tiền.
+
 ## 7. Chương có cờ ⚑
 
 Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do, những điều truyện sẽ ghi nhớ nếu bạn nhận chương, và các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑), **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Nếu giám khảo không trả lời được thì chương **chưa được kiểm duyệt** nên không nhận được: thay vào đó có nút **Kiểm duyệt lại** (chạy lại giám khảo trên chính chương đó, không viết lại). Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.

@@ -149,6 +149,13 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ## 7. P5 — Chất lượng và baseline
 
+> Đã làm bản gọn (2026-12-12, migration 0018, đánh số khác dự kiến): `evaluation_pairs`/`evaluation_ratings` cho so sánh
+> mù một người chấm (vị trí xếp ngẫu nhiên, nhãn nhóm không bao giờ gửi tới trình duyệt khi chấm); báo cáo tỉ lệ thắng với
+> khoảng rộng hơn của Wilson và bootstrap theo cụm (`nie_core/evaluation/stats.py`); số liệu đọc từ sổ chi phí và
+> findings (tỉ lệ bản nháp bị chặn, chi phí mỗi chương, p95 độ trễ, tỉ lệ thử lại, điều bị bỏ vì thiếu trích dẫn).
+> Chưa làm: bộ benchmark DEV/VALIDATION/HOLDOUT (cần văn bản có quyền do bạn chọn), validator V-CAN-*, AI judge hai
+> chiều đã hiệu chỉnh, database `nie_eval`, case continuity cài lỗi.
+
 Bộ benchmark (DEV 30 / VALIDATION 40 / HOLDOUT 30 + 12 case continuity cài lỗi, chỉ dùng văn bản có quyền), validator tất định, AI judge mù hai chiều, công cụ human study, hiệu chỉnh judge với nhãn của bạn (`11-evaluation-and-human-benchmark.md`). Migration `0011` tạo `evaluation_runs`/`evaluation_outputs` để điểm baseline và cặp cho người đọc có chỗ gắn mà chưa cần `experiment_trials`. Holdout chạy trong database `nie_eval`; mỗi phiên bản dataset có một project synthetic với `rights_grants` thật (`BENCHMARK_USE`, `EXTERNAL_PROCESSING`) nên đi qua cùng cổng egress; run kind `EVALUATION`.
 
 **Exit:** baseline của release `stable` được đo và chạy lại được; độ đồng thuận judge–người được báo cáo; chi phí/chương đo từ ledger thay cho ước lượng ở `14-observability-cost-and-operations.md`; backup đã gồm `nie_eval`.

@@ -1,5 +1,6 @@
 """Importing this package registers every model on ``Base.metadata``."""
 
+from nie_core.db.models.evaluation import EvaluationPair, EvaluationRating
 from nie_core.db.models.knowledge import (
     Assertion,
     Entity,
@@ -43,6 +44,8 @@ __all__ = [
     "EntityAlias",
     "EntityMerge",
     "EvidenceRef",
+    "EvaluationPair",
+    "EvaluationRating",
     "BudgetAccount",
     "CallCheckpoint",
     "CanonBranch",

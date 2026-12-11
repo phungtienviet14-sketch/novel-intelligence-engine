@@ -140,7 +140,9 @@ async function refresh() {
         say("Trước chương kế, truyện sẽ dừng để bạn chọn hướng.", "ok");
       } catch (err) { say(err.message, "warn"); }
     };
-    box.append(people, ways);
+    const study = el("button", { type: "button", textContent: "Chấm so sánh mù" });
+    study.onclick = () => showStudy(p.id);
+    box.append(people, ways, study);
     if (run && run.error) box.append(el("div", { className: "warn", textContent: run.error }));
     if (run && run.status === "waiting_for_input") box.append(...waitingPanel(p.id, run));
     if (targetFor !== pid) {
@@ -342,6 +344,42 @@ function editChapter(projectId, c) {
     el("h3", { textContent: "Sửa chương " + c.number }),
     el("p", { className: "muted", textContent: "Chỉ nên sửa câu chữ: các sự kiện hệ thống đã ghi nhớ từ chương này không đổi theo." }),
     title, body, reason, el("div", { style: "display:flex; gap:6px; margin-top:8px" }, save, cancel)));
+}
+
+// Two texts, no labels, in an order the owner cannot know. Pick the better one.
+async function showStudy(projectId) {
+  try {
+    const [pair, report, quality] = await Promise.all([
+      api("/projects/" + projectId + "/study/next"),
+      api("/projects/" + projectId + "/study/report"),
+      api("/projects/" + projectId + "/quality"),
+    ]);
+    if (projectId !== pid) return;
+    const pct = (x) => (x === null || x === undefined ? "—" : Math.round(x * 100) + "%");
+    const box = el("div", { className: "text" }, el("h3", { textContent: "Chấm so sánh mù" }));
+    if (pair) {
+      const pick = (choice) => async () => {
+        try {
+          await api("/projects/" + projectId + "/study/pairs/" + pair.id + "/rating", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice }) });
+          showStudy(projectId);
+        } catch (err) { say(err.message, "warn"); }
+      };
+      const choose = (label, choice) => { const b = el("button", { type: "button", textContent: label }); b.onclick = pick(choice); return b; };
+      box.append(el("h2", { textContent: "Bản 1" }), el("div", { className: "dec", textContent: pair.first, style: "white-space:pre-wrap" }),
+        el("h2", { textContent: "Bản 2" }), el("div", { className: "dec", textContent: pair.second, style: "white-space:pre-wrap" }),
+        choose("Bản 1 hay hơn", "FIRST"), choose("Bản 2 hay hơn", "SECOND"), choose("Ngang nhau", "TIE"));
+    } else {
+      box.append(el("p", { className: "muted", textContent: "Không còn cặp nào chờ chấm." }));
+    }
+    box.append(el("h2", { textContent: "Kết quả đã chấm: " + report.rated + " (còn chờ " + report.waiting + ")" }));
+    report.rows.forEach((r) => box.append(el("div", { className: "dec", textContent: r.arm + " so với " + r.against + ": thắng " + r.wins + ", thua " + r.losses + ", hoà " + r.ties + " · tỉ lệ thắng " + pct(r.win_rate) + " (khoảng " + pct(r.low) + "–" + pct(r.high) + ")" })));
+    box.append(el("p", { className: "muted", textContent: report.note }),
+      el("h2", { textContent: "Số liệu từ sổ chi phí" }),
+      el("div", { className: "dec", textContent: "Chương đã viết " + quality.chapters_written + " · bản nháp bị chặn " + quality.drafts_with_blocker + "/" + quality.drafts + " (" + pct(quality.first_pass_blocker_rate) + ") · điều bị bỏ vì không có câu trích " + quality.unsupported_claims_dropped }),
+      el("div", { className: "dec", textContent: "Chi phí mỗi chương $" + (quality.cost_per_chapter_usd ?? "—") + " · thời gian p95 " + (quality.latency_p95_ms ?? "—") + " ms · tỉ lệ thử lại " + pct(quality.retry_rate) }));
+    openChapter = null;
+    $("reader").replaceChildren(box);
+  } catch (err) { say(err.message, "warn"); }
 }
 
 function dropButton(projectId, factId) {

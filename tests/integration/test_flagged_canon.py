@@ -13,10 +13,8 @@ from nie_core.db.models import (
     CanonThread,
     ChapterPlan,
     WritingProject,
-    WritingRun,
 )
 from nie_core.llm.mock import default_responder, task_of
-from nie_core.services import writing as service
 from nie_core.writing import store
 from nie_core.writing.engine import ChapterHeld, WritingEngine
 from tests.integration.test_writing_engine import build, llm_settings
@@ -158,16 +156,10 @@ def test_no_prompt_after_an_accepted_flagged_chapter_carries_its_canon(engine, s
     with pytest.raises(ChapterHeld) as held:
         writer.write_chapter(1)
     with env.sf() as s:
-        s.add(
-            WritingRun(
-                project_id=env.pid,
-                target_chapters=2,
-                status="waiting_for_input",
-                held_chapter_json={"number": 1, **held.value.payload},
-            )
-        )
-        s.commit()
-        service.resolve_held(s, env.pid, "accept")
+        # A chapter written with flags before drafts existed: committed, nobody took it on.
+        payload = {k: v for k, v in held.value.payload.items() if k != "draft_id"}
+        store.close_drafts(s, env.pid, 1, "SUPERSEDED")
+        store.commit_chapter(s, project_id=env.pid, number=1, **payload)
         s.execute(delete(ChapterPlan))  # chapter 2 is planned again, from the canon after ch. 1
         s.commit()
 

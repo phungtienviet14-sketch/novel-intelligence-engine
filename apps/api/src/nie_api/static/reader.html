@@ -172,10 +172,18 @@ function waitingPanel(projectId, run) {
     };
     return b;
   };
+  const remembered = [...held.facts, ...held.threads_opened.map((t) => "Tuyến truyện mới: " + t)];
+  const first = held.can_accept ? decide("accept", "Nhận chương này") : decide("recheck", "Kiểm duyệt lại");
+  const notes = !held.can_accept
+    ? [el("div", { className: "muted", textContent: "Chương chưa được kiểm duyệt nên chưa thể nhận." })]
+    : remembered.length
+      ? [el("div", { className: "muted", textContent: "Nếu nhận, truyện sẽ ghi nhớ:" }), ...remembered.map((t) => el("div", { className: "dec", textContent: t }))]
+      : [];
   return [
     el("div", { className: "warn", textContent: "Chương " + held.number + " chưa qua kiểm tra, đang chờ bạn quyết định:" }),
-    ...held.issues.map((i) => el("div", { className: "dec", textContent: i.code + ": " + i.detail })),
-    el("div", { style: "display:flex; gap:6px; flex-wrap:wrap" }, view, decide("accept", "Nhận chương này"), decide("rewrite", "Viết lại chương")),
+    ...held.issues.map((i) => el("div", { className: "dec" + (i.blocking ? " warn" : ""), textContent: i.code + ": " + i.detail })),
+    ...notes,
+    el("div", { style: "display:flex; gap:6px; flex-wrap:wrap" }, view, first, decide("rewrite", "Viết lại chương")),
   ];
 }
 
@@ -264,7 +272,20 @@ async function readChapter(n) {
   }
   const edit = el("button", { type: "button", textContent: "Sửa chương" });
   edit.onclick = () => editChapter(pid, c);
-  box.append(el("div", { style: "margin-top:16px" }, edit));
+  const actions = [edit];
+  if (c.canon_excluded) {
+    box.append(el("div", { className: "muted", textContent: "Các sự kiện của chương này chưa được dùng cho những chương sau." }));
+    const ack = el("button", { type: "button", textContent: "Công nhận chương này" });
+    ack.onclick = async () => {
+      ack.disabled = true;
+      try {
+        await api("/projects/" + pid + "/chapters/" + c.number + "/acknowledge", { method: "POST" });
+        say("Đã công nhận.", "ok"); readChapter(c.number);
+      } catch (err) { say(err.message, "warn"); ack.disabled = false; }
+    };
+    actions.push(ack);
+  }
+  box.append(el("div", { style: "margin-top:16px; display:flex; gap:6px" }, ...actions));
   $("reader").replaceChildren(box);
   window.scrollTo(0, 0);
   refresh();

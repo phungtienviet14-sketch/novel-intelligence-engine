@@ -4,6 +4,7 @@ from nie_core.db.models.projects import NovelProject, NovelSource, SourceRevisio
 from nie_core.db.models.source import SourceChapter, SourceNote
 from nie_core.db.models.system import WorkerHeartbeat
 from nie_core.db.models.writing import (
+    Approval,
     BudgetAccount,
     CallCheckpoint,
     CanonBranch,
@@ -14,7 +15,9 @@ from nie_core.db.models.writing import (
     ChapterPlan,
     ChapterRevision,
     DecisionLog,
+    Draft,
     EgressEvent,
+    Finding,
     HarnessRelease,
     LlmUsage,
     ModelInvocation,
@@ -26,6 +29,7 @@ from nie_core.db.models.writing import (
 )
 
 __all__ = [
+    "Approval",
     "BudgetAccount",
     "CallCheckpoint",
     "CanonBranch",
@@ -37,6 +41,8 @@ __all__ = [
     "Chapter",
     "ChapterPlan",
     "ChapterRevision",
+    "Draft",
+    "Finding",
     "DecisionLog",
     "LlmUsage",
     "ModelInvocation",

@@ -155,9 +155,9 @@ Thấy lỗi chính tả hay câu gượng thì mở chương, bấm **Sửa ch�
 
 ## 7. Chương có cờ ⚑
 
-Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do cùng các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑) và **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do, những điều truyện sẽ ghi nhớ nếu bạn nhận chương, và các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑), **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Nếu giám khảo không trả lời được thì chương **chưa được kiểm duyệt** nên không nhận được: thay vào đó có nút **Kiểm duyệt lại** (chạy lại giám khảo trên chính chương đó, không viết lại). Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
 
-Chương đã nhận với cờ ⚑ vẫn nằm trong truyện, và các chương sau vẫn đọc tóm tắt và đoạn cuối của nó. Riêng **sự kiện đã chốt và mạch truyện** rút ra từ chương đó thì không được đưa cho model, vì chúng chưa qua kiểm duyệt. Mạch truyện mà chương đó "giải quyết" vẫn được coi là đang mở.
+Khi bạn bấm **Nhận chương này**, sự kiện và mạch truyện của chương được dùng cho các chương sau như bình thường, vì bạn đã quyết. Chương có cờ ⚑ được viết từ trước mà chưa ai nhận thì vẫn nằm trong truyện (các chương sau đọc tóm tắt và đoạn cuối của nó), nhưng **sự kiện và mạch truyện** của nó không được đưa cho model; mở chương đó và bấm **Công nhận chương này** nếu bạn đồng ý với nội dung.
 
 ![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
 

@@ -549,6 +549,16 @@ class WritingEngine:
             threads_closed=resolve_closed_threads(best.check.get("threads_closed"), canon.threads),
             flags=flags,
         )
+        with self.sf() as session:
+            draft_id = store.save_draft(
+                session,
+                self.project_id,
+                number,
+                committed,
+                status="HUMAN_REVIEW" if flagged else "REVIEWING",
+                release_id=self.llm.release_id,
+            )
+            session.commit()
         if flagged:
             self.log(
                 "chapter_held",
@@ -556,9 +566,14 @@ class WritingEngine:
                 + "; ".join(i.code for i in best.issues if i.blocking),
                 number,
             )
-            raise ChapterHeld(number, committed)
+            raise ChapterHeld(number, {**committed, "draft_id": str(draft_id)})
         with self.sf() as session:
             created = store.commit_chapter(
-                session, project_id=self.project_id, number=number, lease=self.lease, **committed
+                session,
+                project_id=self.project_id,
+                number=number,
+                lease=self.lease,
+                draft_id=draft_id,
+                **committed,
             )
         return ChapterResult(number, len(words(best.body)), created, flags)

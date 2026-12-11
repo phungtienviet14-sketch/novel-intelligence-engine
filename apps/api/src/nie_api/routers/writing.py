@@ -23,6 +23,7 @@ from nie_core.schemas.writing import (
     ChapterOut,
     ChapterRevisionOut,
     DecisionOut,
+    DraftOut,
     HeldDecision,
     InvocationOut,
     ProjectOut,
@@ -180,6 +181,24 @@ def get_canon_commits(
     project_id: uuid.UUID, session: Session = Depends(get_session)
 ) -> list[CanonCommitOut]:
     return service.canon_commits(session, project_id)
+
+
+@router.get("/projects/{project_id}/drafts", response_model=list[DraftOut])
+def list_drafts(project_id: uuid.UUID, session: Session = Depends(get_session)) -> list[DraftOut]:
+    return service.list_drafts(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/chapters/{number}/acknowledge",
+    response_model=ChapterOut,
+    dependencies=[Depends(require_same_origin)],
+)
+def acknowledge_chapter(
+    project_id: uuid.UUID,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> ChapterOut:
+    return service.acknowledge_chapter(session, project_id, number)
 
 
 @router.get("/releases/{release_id}", response_model=ReleaseOut)

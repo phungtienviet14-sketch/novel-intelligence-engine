@@ -35,7 +35,7 @@ TABLE_GRANTS: dict[str, str] = {
     "writing_runs": "SELECT, INSERT, UPDATE",
     "chapter_plans": "SELECT, INSERT",
     "scene_drafts": "SELECT, INSERT, UPDATE, DELETE",
-    "chapters": "SELECT, INSERT, UPDATE (title, body, word_count), DELETE",
+    "chapters": "SELECT, INSERT, UPDATE (title, body, word_count, flags_json), DELETE",
     "canon_facts": "SELECT, INSERT, DELETE",
     "canon_threads": "SELECT, INSERT, UPDATE, DELETE",
     "decision_log": "SELECT, INSERT",
@@ -51,6 +51,9 @@ TABLE_GRANTS: dict[str, str] = {
     "chapter_revisions": "SELECT, INSERT",
     "canon_branches": "SELECT, INSERT, UPDATE (head_seq)",
     "canon_commits": "SELECT, INSERT",
+    "drafts": "SELECT, INSERT, UPDATE (status, decided_at)",
+    "findings": "SELECT, INSERT, UPDATE (status, reason)",
+    "approvals": "SELECT, INSERT",
 }
 _SEQUENCES = ("decision_log_id_seq", "egress_events_id_seq")
 _FUNCTIONS = (

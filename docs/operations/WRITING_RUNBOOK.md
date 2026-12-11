@@ -143,6 +143,7 @@ again. Run the drill about once a month. Old snapshots are never deleted by thes
 
 - Cost per role and model: `GET /api/v1/writing/projects/{id}/usage`
 - Why a choice was made: decision log in the reader or `/decisions`
+- What was reviewed and decided: `/drafts` (findings, dismissals), `/canon/commits` (who approved each change)
 - Fix wording in a written chapter: "Sửa chương" in the reader, or `PUT .../chapters/{n}`; earlier
   texts are at `.../chapters/{n}/revisions`. Canon facts and threads are not changed by this.
 - Every model call behind a chapter: `GET /api/v1/writing/projects/{id}/chapters/{n}/trace`

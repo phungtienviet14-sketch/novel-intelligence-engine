@@ -92,9 +92,11 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ### 5.1 P3a — Đường commit
 
-> Đã làm một phần (2026-12-11): sửa chương giữ bản cũ (`chapter_revisions`, migration 0013); nhánh `main`
-> và sổ `canon_commits` chỉ thêm, ghi ai duyệt (0014, có backfill). Chưa có `drafts`, `findings`,
-> `approvals`, `CommitService`, `assertions`; `writing_runs` và `canon_facts` vẫn là nguồn chính.
+> Đã làm (2026-12-12), trên cấu trúc hiện tại: sửa chương giữ bản cũ (0013); nhánh `main` và sổ
+> `canon_commits` ghi ai duyệt (0014, có backfill); `drafts`, `findings`, `approvals` (0015), lỗi "chưa
+> kiểm duyệt" không dismiss được; `writing/store.py` là đường ghi canon duy nhất (đóng vai `CommitService`);
+> "công nhận" chương cũ. Khác thiết kế: giữ `writing_runs` (chưa có `workflow_runs`), draft nằm trong
+> JSONB chứ không phải artifact, chưa revalidate theo `head_seq`.
 
 1. `canon_commits` và phần còn lại của `canon_branches`, `drafts`, `findings`, `approvals`, `chapter_revisions`; `CommitService` là đường ghi canon duy nhất. Engine hiện có commit qua `CommitService`, fact giữ dạng `legacy.statement` và được đọc từ `assertions` (ngoại lệ tạm thời: tới P3b engine cũ còn ghi `legacy.statement` và thread không có quote evidence).
 2. Đường commit chọn theo trạng thái draft: `HUMAN_REVIEW` cần `approvals` gắn hash và ghi `approval_mode=HUMAN`; `REVIEWING` chỉ commit khi nhánh `AUTO_GATED` có phê duyệt đứng hợp lệ (`06-narrative-memory-and-canon.md`).

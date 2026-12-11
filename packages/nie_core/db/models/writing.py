@@ -419,6 +419,12 @@ class CanonCommit(Base):
             "approval_mode IN ('HUMAN','AUTO_GATED','IMPORT','LEGACY_AUTO')", name="mode_valid"
         ),
         CheckConstraint("approval_mode <> 'HUMAN' OR approved_by IS NOT NULL", name="human_named"),
+        Index(
+            "uq_canon_commits_one_per_draft",
+            "draft_id",
+            unique=True,
+            postgresql_where=text("draft_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -435,7 +441,84 @@ class CanonCommit(Base):
     approved_by: Mapped[str | None] = mapped_column(String(80))
     chapter_number: Mapped[int | None] = mapped_column(Integer)
     release_id: Mapped[str | None] = mapped_column(String(64))
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
     content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Draft(Base):
+    """A chapter as it was reviewed: what a decision is made on."""
+
+    __tablename__ = "drafts"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('REVIEWING','HUMAN_REVIEW','ACCEPTED','REJECTED','SUPERSEDED')",
+            name="status_valid",
+        ),
+        Index(
+            "uq_drafts_one_open",
+            "project_id",
+            "chapter_number",
+            unique=True,
+            postgresql_where=text("status IN ('REVIEWING','HUMAN_REVIEW')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    chapter_number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    draft_sha256: Mapped[str] = mapped_column(String(64))
+    delta_sha256: Mapped[str] = mapped_column(String(64))
+    release_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Finding(Base):
+    """Something a check found in a draft."""
+
+    __tablename__ = "findings"
+    __table_args__ = (
+        CheckConstraint("severity IN ('BLOCKER','WARNING')", name="severity_valid"),
+        CheckConstraint("status IN ('OPEN','DISMISSED_BY_USER')", name="status_valid"),
+        CheckConstraint(
+            "status = 'OPEN' OR code NOT IN "
+            "('judge_failed','review.unavailable','review.schema_invalid')",
+            name="not_dismissable",
+        ),
+        Index("ix_findings_draft_id", "draft_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
+    code: Mapped[str] = mapped_column(String(80))
+    severity: Mapped[str] = mapped_column(String(16))
+    detail: Mapped[str] = mapped_column(Text, server_default="")
+    status: Mapped[str] = mapped_column(String(24), server_default="OPEN")
+    reason: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Approval(Base):
+    """A person's decision, locked to the exact text and canon changes they saw."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (CheckConstraint("decision IN ('APPROVE','REJECT')", name="decision_valid"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
+    decision: Mapped[str] = mapped_column(String(16))
+    draft_sha256: Mapped[str] = mapped_column(String(64))
+    delta_sha256: Mapped[str] = mapped_column(String(64))
+    actor: Mapped[str] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

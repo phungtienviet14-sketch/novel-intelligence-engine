@@ -65,10 +65,14 @@ class HeldChapterOut(BaseModel):
     title: str
     body: str
     issues: list[dict[str, Any]]
+    # False when a review never happened: it can only be run again, or the chapter rewritten.
+    can_accept: bool
+    facts: list[str]
+    threads_opened: list[str]
 
 
 class HeldDecision(BaseModel):
-    action: Literal["accept", "rewrite"]
+    action: Literal["accept", "rewrite", "recheck"]
 
 
 class RunOut(BaseModel):
@@ -115,6 +119,8 @@ class ChapterOut(ChapterItem):
     body: str
     summary: str
     issues: list[dict[str, Any]]
+    # Written with flags nobody has accepted: its facts are not given to the model.
+    canon_excluded: bool
 
 
 class DecisionOut(BaseModel):
@@ -278,3 +284,24 @@ class CanonCommitOut(BaseModel):
     release_id: str | None
     content_sha256: str
     created_at: datetime
+
+
+class FindingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str
+    severity: str
+    detail: str
+    status: str
+    reason: str | None
+
+
+class DraftOut(BaseModel):
+    id: uuid.UUID
+    chapter_number: int
+    status: str
+    title: str
+    draft_sha256: str
+    created_at: datetime
+    decided_at: datetime | None
+    findings: list[FindingOut]

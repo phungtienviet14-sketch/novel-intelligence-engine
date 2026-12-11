@@ -7,6 +7,7 @@ atomic canon commit.
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from nie_core.db.models import (
+    Approval,
     CallCheckpoint,
     CanonBranch,
     CanonCommit,
@@ -25,12 +27,15 @@ from nie_core.db.models import (
     ChapterPlan,
     ChapterRevision,
     DecisionLog,
+    Draft,
+    Finding,
     SceneDraft,
     SourceChapter,
     WritingProject,
     WritingRun,
 )
 from nie_core.llm.types import LeaseLost
+from nie_core.writing.gates import NOT_DISMISSABLE
 from nie_core.writing.text import words
 
 SOURCE_TAIL_CHARS = 2500
@@ -91,13 +96,14 @@ def _flagged_chapters(project_id: uuid.UUID) -> Select[int]:
     return select(Chapter.number).where(
         Chapter.project_id == project_id,
         Chapter.flags_json["accepted_with_flags"].astext == "true",
+        func.coalesce(Chapter.flags_json["accepted_by_owner"].astext, "false") != "true",
     )
 
 
 def _clean_facts(project_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
     """Facts that may be given to a model.
 
-    A chapter accepted with flags failed review, so nothing it claims is canon. Its rows are
+    A chapter with flags that no owner took on failed review, so nothing it claims is canon. Its rows are
     kept and filtered out when read. Canon read from a source book belongs to no row in
     ``chapters`` and always passes.
     """
@@ -291,6 +297,154 @@ def clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
     )
 
 
+class ReviewBlocked(RuntimeError):
+    """The draft still has a finding that stops it from becoming canon."""
+
+
+def _sha(*parts: Any) -> str:
+    return hashlib.sha256(
+        json.dumps(parts, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def save_draft(
+    session: Session,
+    project_id: uuid.UUID,
+    number: int,
+    payload: dict[str, Any],
+    *,
+    status: str,
+    release_id: str | None = None,
+) -> uuid.UUID:
+    """Keep a reviewed chapter and its findings. Replaces any open draft. The caller commits."""
+    close_drafts(session, project_id, number, "SUPERSEDED")
+    delta = [payload.get(k) for k in ("summary", "facts", "threads_opened", "threads_closed")]
+    draft = Draft(
+        project_id=project_id,
+        chapter_number=number,
+        status=status,
+        payload_json=payload,
+        draft_sha256=_sha(str(payload["title"])[:300], payload["body"]),
+        delta_sha256=_sha(*delta),
+        release_id=release_id,
+    )
+    session.add(draft)
+    session.flush()
+    for issue in (payload.get("flags") or {}).get("issues") or []:
+        session.add(
+            Finding(
+                draft_id=draft.id,
+                code=str(issue.get("code", ""))[:80],
+                severity="BLOCKER" if issue.get("blocking") else "WARNING",
+                detail=str(issue.get("detail", "")),
+            )
+        )
+    return draft.id
+
+
+def close_drafts(session: Session, project_id: uuid.UUID, number: int, status: str) -> None:
+    session.execute(
+        update(Draft)
+        .where(
+            Draft.project_id == project_id,
+            Draft.chapter_number == number,
+            Draft.status.in_(("REVIEWING", "HUMAN_REVIEW")),
+        )
+        .values(status=status, decided_at=func.now())
+    )
+
+
+def _open_blockers(session: Session, draft_id: uuid.UUID) -> list[str]:
+    return list(
+        session.scalars(
+            select(Finding.code).where(
+                Finding.draft_id == draft_id,
+                Finding.severity == "BLOCKER",
+                Finding.status == "OPEN",
+            )
+        )
+    )
+
+
+def _record_approval(session: Session, draft: Draft, decision: str) -> None:
+    session.add(
+        Approval(
+            draft_id=draft.id,
+            decision=decision,
+            draft_sha256=draft.draft_sha256,
+            delta_sha256=draft.delta_sha256,
+            actor=OWNER,
+        )
+    )
+
+
+def reject_draft(session: Session, draft: Draft) -> None:
+    """The owner turns a draft down. The caller commits."""
+    _record_approval(session, draft, "REJECT")
+    draft.status = "REJECTED"
+    draft.decided_at = func.now()
+
+
+def approve_draft(session: Session, draft: Draft) -> bool:
+    """The owner takes a held draft into canon despite its findings.
+
+    Findings that stand for a review that never happened cannot be dismissed.
+    Commits, like :func:`commit_chapter`.
+    """
+    stuck = sorted(set(_open_blockers(session, draft.id)) & NOT_DISMISSABLE)
+    if stuck:
+        raise ReviewBlocked(", ".join(stuck))
+    session.execute(
+        update(Finding)
+        .where(Finding.draft_id == draft.id, Finding.status == "OPEN")
+        .values(status="DISMISSED_BY_USER", reason="Chủ truyện nhận chương này.")
+    )
+    _record_approval(session, draft, "APPROVE")
+    payload = dict(draft.payload_json)
+    return commit_chapter(
+        session,
+        project_id=draft.project_id,
+        number=draft.chapter_number,
+        title=payload["title"],
+        body=payload["body"],
+        summary=payload.get("summary", ""),
+        facts=payload.get("facts"),
+        threads_opened=payload.get("threads_opened"),
+        threads_closed=payload.get("threads_closed"),
+        flags={**(payload.get("flags") or {}), "accepted_by_owner": True},
+        approval_mode="HUMAN",
+        release_id=draft.release_id,
+        draft_id=draft.id,
+    )
+
+
+def acknowledge_chapter(session: Session, project_id: uuid.UUID, number: int) -> bool:
+    """The owner takes the facts of a chapter that was written with flags. The caller commits.
+
+    Returns False when there is no such chapter or nothing of it is held back.
+    """
+    chapter = session.scalar(
+        select(Chapter)
+        .where(Chapter.project_id == project_id, Chapter.number == number)
+        .with_for_update()
+    )
+    if chapter is None:
+        return False
+    flags = dict(chapter.flags_json or {})
+    if not flags.get("accepted_with_flags") or flags.get("accepted_by_owner"):
+        return False
+    chapter.flags_json = {**flags, "accepted_by_owner": True}
+    record_commit(
+        session,
+        project_id,
+        kind="DECISION",
+        approval_mode="HUMAN",
+        content=f"{chapter.title}\n{chapter.body}",
+        chapter_number=number,
+    )
+    return True
+
+
 def record_commit(
     session: Session,
     project_id: uuid.UUID,
@@ -300,6 +454,7 @@ def record_commit(
     content: str,
     chapter_number: int | None = None,
     release_id: str | None = None,
+    draft_id: uuid.UUID | None = None,
 ) -> None:
     """Add the next commit to the story's branch. The caller commits with the change itself."""
     session.execute(
@@ -338,6 +493,7 @@ def record_commit(
             approved_by=OWNER if approval_mode == "HUMAN" else None,
             chapter_number=chapter_number,
             release_id=release_id,
+            draft_id=draft_id,
             content_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
         )
     )
@@ -358,6 +514,7 @@ def commit_chapter(
     lease: tuple[uuid.UUID, int] | None = None,
     approval_mode: str = "AUTO_GATED",
     release_id: str | None = None,
+    draft_id: uuid.UUID | None = None,
 ) -> bool:
     """Atomically store the chapter, its canon deltas and clear its drafts.
 
@@ -427,9 +584,20 @@ def commit_chapter(
                 .where(CanonThread.id.in_(to_close))
                 .values(closed_chapter=number)
             )
+        if draft_id is not None:
+            draft = session.get(Draft, draft_id, with_for_update=True)
+            if draft is None or draft.status not in ("REVIEWING", "HUMAN_REVIEW"):
+                raise ReviewBlocked("bản nháp không còn mở")
+            if draft.draft_sha256 != _sha(title[:300], body):
+                raise ReviewBlocked("nội dung khác với bản đã kiểm duyệt")
+            if _open_blockers(session, draft_id):
+                raise ReviewBlocked("còn lỗi chặn")
+            draft.status = "ACCEPTED"
+            draft.decided_at = func.now()
         record_commit(
             session,
             project_id,
+            draft_id=draft_id,
             kind="CHAPTER",
             approval_mode=approval_mode,
             content=f"{title[:300]}\n{body}",

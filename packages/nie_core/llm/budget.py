@@ -89,6 +89,10 @@ class BudgetedLlm:
         self._asked: dict[tuple[int, str], int] = {}
         self._lock = threading.Lock()
 
+    @property
+    def release_id(self) -> str | None:
+        return self._release_id
+
     def model_for(self, role: str) -> str:
         s = self._settings
         if role == "judge":

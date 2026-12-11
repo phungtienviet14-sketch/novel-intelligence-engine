@@ -1,8 +1,9 @@
 import uuid
 
+import pytest
 from sqlalchemy import select
 
-from nie_core.db.models import CanonBranch, CanonCommit, WritingRun
+from nie_core.db.models import Approval, CanonBranch, CanonCommit, WritingRun
 from nie_core.db.session import make_session_factory
 from nie_core.llm.mock import MockLlm
 from nie_core.writing import store
@@ -193,3 +194,86 @@ def test_accepting_a_held_chapter_is_recorded_as_the_owners_decision(client, eng
         "HUMAN",
         "owner",
     )
+
+
+def _held(client, engine, *, code: str = "contradiction"):
+    pid = make_project(engine)
+    held = {
+        "number": 1,
+        "title": "Một",
+        "body": "Lan đã chết.",
+        "summary": "x",
+        "facts": ["Lan đã chết"],
+        "threads_opened": [],
+        "threads_closed": [],
+        "flags": {
+            "accepted_with_flags": True,
+            "issues": [{"code": code, "detail": "d", "blocking": True}],
+        },
+    }
+    with make_session_factory(engine)() as s:
+        s.add(
+            WritingRun(
+                project_id=uuid.UUID(str(pid)),
+                target_chapters=1,
+                status="waiting_for_input",
+                held_chapter_json=held,
+            )
+        )
+        s.commit()
+    return pid, f"/api/v1/writing/projects/{pid}"
+
+
+def _canon_facts(engine, pid):
+    with make_session_factory(engine)() as s:
+        return store.canon_snapshot(s, uuid.UUID(str(pid)), 2).facts
+
+
+@pytest.mark.parametrize("code", ["judge_failed", "review.unavailable"])
+def test_a_chapter_the_judge_never_reviewed_cannot_be_accepted(client, engine, code):
+    pid, url = _held(client, engine, code=code)
+    assert client.get(url).json()["run"]["held_chapter"]["can_accept"] is False
+    assert client.post(f"{url}/runs/held", json={"action": "accept"}).status_code == 409
+    assert client.get(f"{url}/chapters").json() == []
+    assert client.get(url).json()["run"]["status"] == "waiting_for_input"
+    again = client.post(f"{url}/runs/held", json={"action": "recheck"})
+    assert again.status_code == 200 and again.json()["status"] == "queued"
+
+
+def test_an_accepted_draft_becomes_canon_with_its_findings_dismissed(client, engine):
+    pid, url = _held(client, engine)
+    assert client.post(f"{url}/runs/held", json={"action": "accept"}).status_code == 200
+    [draft] = client.get(f"{url}/drafts").json()
+    assert draft["status"] == "ACCEPTED"
+    assert [f["status"] for f in draft["findings"]] == ["DISMISSED_BY_USER"]
+    assert _canon_facts(engine, pid) == ["Lan đã chết"]
+    with make_session_factory(engine)() as s:
+        [commit] = s.scalars(select(CanonCommit)).all()
+        [approval] = s.scalars(select(Approval)).all()
+        assert commit.draft_id == approval.draft_id and commit.approval_mode == "HUMAN"
+        assert approval.decision == "APPROVE" and approval.actor == "owner"
+
+
+def test_a_legacy_flagged_chapter_counts_once_the_owner_acknowledges_it(client, engine):
+    pid = make_project(engine)
+    with make_session_factory(engine)() as s:
+        store.commit_chapter(
+            s,
+            project_id=pid,
+            number=1,
+            title="Một",
+            body="Lan đã chết.",
+            summary="x",
+            facts=["Lan đã chết"],
+            threads_opened=[],
+            threads_closed=[],
+            flags={"accepted_with_flags": True},
+        )
+    url = f"/api/v1/writing/projects/{pid}"
+    assert client.get(f"{url}/chapters/1").json()["canon_excluded"] is True
+    assert _canon_facts(engine, pid) == []
+    done = client.post(f"{url}/chapters/1/acknowledge")
+    assert done.status_code == 200 and done.json()["canon_excluded"] is False
+    assert _canon_facts(engine, pid) == ["Lan đã chết"]
+    assert client.post(f"{url}/chapters/1/acknowledge").status_code == 409
+    assert client.get(f"{url}/canon/commits").json()[0]["kind"] == "DECISION"

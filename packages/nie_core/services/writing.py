@@ -16,6 +16,8 @@ from nie_core.db.models import (
     Chapter,
     ChapterRevision,
     DecisionLog,
+    Draft,
+    Finding,
     HarnessRelease,
     ModelInvocation,
     SourceChapter,
@@ -35,6 +37,8 @@ from nie_core.schemas.writing import (
     ChapterOut,
     ChapterRevisionOut,
     DecisionOut,
+    DraftOut,
+    FindingOut,
     HeldChapterOut,
     InvocationOut,
     ProjectOut,
@@ -46,6 +50,7 @@ from nie_core.schemas.writing import (
 )
 from nie_core.services.projects import slugify
 from nie_core.writing import store
+from nie_core.writing.gates import NOT_DISMISSABLE
 
 _ACTIVE = (
     RunStatus.QUEUED.value,
@@ -86,11 +91,15 @@ def _held_out(run: WritingRun) -> HeldChapterOut | None:
     held = run.held_chapter_json
     if not held:
         return None
+    issues = list((held.get("flags") or {}).get("issues") or [])
     return HeldChapterOut(
         number=held["number"],
         title=held.get("title", ""),
         body=held.get("body", ""),
-        issues=list((held.get("flags") or {}).get("issues") or []),
+        issues=issues,
+        can_accept=not any(i.get("blocking") and i.get("code") in NOT_DISMISSABLE for i in issues),
+        facts=[f for f in held.get("facts") or [] if isinstance(f, str)],
+        threads_opened=[t for t in held.get("threads_opened") or [] if isinstance(t, str)],
     )
 
 
@@ -314,6 +323,8 @@ def get_chapter(session: Session, project_id: uuid.UUID, number: int) -> Chapter
         body=chapter.body,
         summary=chapter.summary,
         issues=list((chapter.flags_json or {}).get("issues") or []),
+        canon_excluded=bool((chapter.flags_json or {}).get("accepted_with_flags"))
+        and not (chapter.flags_json or {}).get("accepted_by_owner"),
     )
 
 
@@ -446,8 +457,9 @@ def bible(session: Session, project_id: uuid.UUID) -> BibleOut:
 def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut:
     """Owner decision on the chapter that failed review.
 
-    ``accept`` commits it as it is (flagged); ``rewrite`` discards it and its scene drafts so
-    the chapter is written again. Either way the run is queued to continue.
+    ``accept`` takes it into canon; it is refused while a review has not happened. ``recheck``
+    runs the review again on the same scenes. ``rewrite`` writes the chapter again. Either way
+    the run is queued to continue.
     """
     get_project(session, project_id)
     run = session.scalar(
@@ -458,37 +470,94 @@ def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut
     )
     if run is None or not run.held_chapter_json:
         raise NotFoundError("Không có chương nào đang chờ quyết định.")
-    held = dict(run.held_chapter_json)
-    number = int(held["number"])
-    if action == "accept":
-        flags = dict(held["flags"])
-        flags["accepted_with_flags"] = True
-        flags["accepted_by_owner"] = True
-        store.commit_chapter(
-            session,
-            project_id=project_id,
-            number=number,
-            title=held["title"],
-            body=held["body"],
-            summary=held["summary"],
-            facts=held.get("facts"),
-            threads_opened=held.get("threads_opened"),
-            threads_closed=held.get("threads_closed"),
-            flags=flags,
-            approval_mode="HUMAN",
-            release_id=run.release_id,
-        )
-    else:
-        store.clear_drafts(session, project_id, number)
-    store.add_decision(session, project_id, "held_resolved", f"Chủ truyện chọn: {action}", number)
+    number = int(run.held_chapter_json["number"])
+    draft = _held_draft(session, project_id, run)
     run.held_chapter_json = None
     run.status = RunStatus.QUEUED.value
     run.worker_id = None
+    store.add_decision(session, project_id, "held_resolved", f"Chủ truyện chọn: {action}", number)
+    if action == "accept":
+        try:
+            store.approve_draft(session, draft)  # commits
+        except store.ReviewBlocked as exc:
+            session.rollback()
+            raise ConflictError(
+                "Giám khảo chưa kiểm duyệt được chương này nên chưa thể nhận. "
+                "Hãy kiểm duyệt lại hoặc viết lại chương."
+            ) from exc
+    elif action == "recheck":
+        store.close_drafts(session, project_id, number, "SUPERSEDED")
+        store.clear_checkpoints(session, project_id, number)  # ask the judge again
+    else:
+        store.reject_draft(session, draft)
+        store.clear_drafts(session, project_id, number)
     session.commit()
     session.refresh(run)
     out = _run_out(run)
     assert out is not None
     return out
+
+
+def _held_draft(session: Session, project_id: uuid.UUID, run: WritingRun) -> Draft:
+    """The draft behind a waiting run. A chapter held before drafts existed gets one now."""
+    held = dict(run.held_chapter_json or {})
+    number = int(held.pop("number"))
+    draft_id = held.pop("draft_id", None)
+    if draft_id is not None:
+        draft = session.get(Draft, uuid.UUID(draft_id))
+        if draft is not None and draft.status == "HUMAN_REVIEW":
+            return draft
+    new_id = store.save_draft(
+        session,
+        project_id,
+        number,
+        {"summary": "", "flags": {}, **held},
+        status="HUMAN_REVIEW",
+        release_id=run.release_id,
+    )
+    found = session.get(Draft, new_id)
+    assert found is not None
+    return found
+
+
+def acknowledge_chapter(session: Session, project_id: uuid.UUID, number: int) -> ChapterOut:
+    get_chapter(session, project_id, number)
+    if not store.acknowledge_chapter(session, project_id, number):
+        raise ConflictError("Chương này không có gì đang bị giữ lại.")
+    store.add_decision(
+        session, project_id, "chapter_acknowledged", "Chủ truyện công nhận nội dung.", number
+    )
+    session.commit()
+    return get_chapter(session, project_id, number)
+
+
+def list_drafts(session: Session, project_id: uuid.UUID) -> list[DraftOut]:
+    """What was reviewed and how it ended, newest first."""
+    get_project(session, project_id)
+    drafts = session.scalars(
+        select(Draft)
+        .where(Draft.project_id == project_id)
+        .order_by(Draft.created_at.desc(), Draft.chapter_number.desc())
+        .limit(200)
+    ).all()
+    findings: dict[uuid.UUID, list[FindingOut]] = {d.id: [] for d in drafts}
+    for row in session.scalars(
+        select(Finding).where(Finding.draft_id.in_(findings)).order_by(Finding.created_at)
+    ):
+        findings[row.draft_id].append(FindingOut.model_validate(row))
+    return [
+        DraftOut(
+            id=d.id,
+            chapter_number=d.chapter_number,
+            status=d.status,
+            title=str(d.payload_json.get("title", "")),
+            draft_sha256=d.draft_sha256,
+            created_at=d.created_at,
+            decided_at=d.decided_at,
+            findings=findings[d.id],
+        )
+        for d in drafts
+    ]
 
 
 def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None:

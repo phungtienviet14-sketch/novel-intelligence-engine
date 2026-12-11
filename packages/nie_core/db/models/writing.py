@@ -385,6 +385,60 @@ class ChapterRevision(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class CanonBranch(Base):
+    """A line of the story's canon. Today every story has one, ``main``."""
+
+    __tablename__ = "canon_branches"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", name="uq_canon_branches_project_id"),
+        CheckConstraint("kind IN ('ORIGINAL','CONTINUATION')", name="kind_valid"),
+        CheckConstraint("approval_policy IN ('HUMAN','AUTO_GATED')", name="policy_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(80), server_default="main")
+    approval_policy: Mapped[str] = mapped_column(String(16), server_default="AUTO_GATED")
+    head_seq: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CanonCommit(Base):
+    """One change to the canon and who approved it. Rows are only ever added."""
+
+    __tablename__ = "canon_commits"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "seq", name="uq_canon_commits_branch_id"),
+        CheckConstraint(
+            "kind IN ('IMPORT','CHAPTER','CORRECTION','RETCON','DECISION')", name="kind_valid"
+        ),
+        CheckConstraint(
+            "approval_mode IN ('HUMAN','AUTO_GATED','IMPORT','LEGACY_AUTO')", name="mode_valid"
+        ),
+        CheckConstraint("approval_mode <> 'HUMAN' OR approved_by IS NOT NULL", name="human_named"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("canon_branches.id", ondelete="CASCADE")
+    )
+    seq: Mapped[int] = mapped_column(BigInteger)
+    parent_commit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(16))
+    approval_mode: Mapped[str] = mapped_column(String(16))
+    approved_by: Mapped[str | None] = mapped_column(String(80))
+    chapter_number: Mapped[int | None] = mapped_column(Integer)
+    release_id: Mapped[str | None] = mapped_column(String(64))
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class BudgetAccount(Base):
     """Single-row account serialising reservations (the row lock is the mutex)."""
 

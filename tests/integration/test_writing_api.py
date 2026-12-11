@@ -1,5 +1,8 @@
 import uuid
 
+from sqlalchemy import select
+
+from nie_core.db.models import CanonBranch, CanonCommit, WritingRun
 from nie_core.db.session import make_session_factory
 from nie_core.llm.mock import MockLlm
 from nie_core.writing import store
@@ -136,3 +139,57 @@ def test_a_correction_keeps_the_earlier_text(client, engine):
     foreign = {"Origin": "https://evil.example"}
     assert client.put(url, json={"body": "x"}, headers=foreign).status_code == 403
     assert client.put(url.replace("/1", "/9"), json={"body": "x"}).status_code == 404
+
+
+def test_every_canon_change_is_a_commit_that_says_who_approved_it(client, engine):
+    pid = make_project(engine)
+    with make_session_factory(engine)() as s:
+        store.commit_chapter(
+            s,
+            project_id=pid,
+            number=1,
+            title="Một",
+            body="Chữ cũ.",
+            summary="x",
+            facts=["Lan còn sống"],
+            threads_opened=[],
+            threads_closed=[],
+            flags={},
+        )
+    url = f"/api/v1/writing/projects/{pid}"
+    assert client.put(f"{url}/chapters/1", json={"body": "Chữ mới."}).status_code == 200
+    assert client.delete(f"{url}/chapters/1").status_code == 204
+    commits = client.get(f"{url}/canon/commits").json()
+    assert [(c["seq"], c["kind"], c["approval_mode"], c["approved_by"]) for c in commits] == [
+        (3, "RETCON", "HUMAN", "owner"),
+        (2, "CORRECTION", "HUMAN", "owner"),
+        (1, "CHAPTER", "AUTO_GATED", None),
+    ]
+    with make_session_factory(engine)() as s:
+        rows = s.scalars(select(CanonCommit).order_by(CanonCommit.seq)).all()
+        assert [r.parent_commit_id for r in rows] == [None, rows[0].id, rows[1].id]
+        assert s.scalar(select(CanonBranch.head_seq)) == 3
+
+
+def test_accepting_a_held_chapter_is_recorded_as_the_owners_decision(client, engine):
+    pid = make_project(engine)
+    held = {"number": 1, "title": "Một", "body": "Quá ngắn.", "summary": "x", "flags": {}}
+    with make_session_factory(engine)() as s:
+        s.add(
+            WritingRun(
+                project_id=uuid.UUID(str(pid)),
+                target_chapters=1,
+                status="waiting_for_input",
+                held_chapter_json=held,
+            )
+        )
+        s.commit()
+    url = f"/api/v1/writing/projects/{pid}"
+    accepted = client.post(f"{url}/runs/held", json={"action": "accept"})
+    assert accepted.status_code == 200, accepted.text
+    [commit] = client.get(f"{url}/canon/commits").json()
+    assert (commit["kind"], commit["approval_mode"], commit["approved_by"]) == (
+        "CHAPTER",
+        "HUMAN",
+        "owner",
+    )

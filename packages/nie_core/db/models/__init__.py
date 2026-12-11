@@ -6,6 +6,8 @@ from nie_core.db.models.system import WorkerHeartbeat
 from nie_core.db.models.writing import (
     BudgetAccount,
     CallCheckpoint,
+    CanonBranch,
+    CanonCommit,
     CanonFact,
     CanonThread,
     Chapter,
@@ -26,6 +28,8 @@ from nie_core.db.models.writing import (
 __all__ = [
     "BudgetAccount",
     "CallCheckpoint",
+    "CanonBranch",
+    "CanonCommit",
     "EgressEvent",
     "RightsGrant",
     "CanonFact",

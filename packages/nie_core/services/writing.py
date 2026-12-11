@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from nie_core.config import Settings
 from nie_core.db.models import (
+    CanonCommit,
     Chapter,
     ChapterRevision,
     DecisionLog,
@@ -28,6 +29,7 @@ from nie_core.llm.budget import effective_budget
 from nie_core.llm.rights import has_active_grant
 from nie_core.schemas.writing import (
     BibleOut,
+    CanonCommitOut,
     ChapterCorrection,
     ChapterItem,
     ChapterOut,
@@ -349,6 +351,18 @@ def chapter_revisions(
     return [ChapterRevisionOut.model_validate(row) for row in rows]
 
 
+def canon_commits(session: Session, project_id: uuid.UUID) -> list[CanonCommitOut]:
+    """How the canon came to be, newest first."""
+    get_project(session, project_id)
+    rows = session.scalars(
+        select(CanonCommit)
+        .where(CanonCommit.project_id == project_id)
+        .order_by(CanonCommit.seq.desc())
+        .limit(1000)
+    )
+    return [CanonCommitOut.model_validate(row) for row in rows]
+
+
 def list_decisions(session: Session, project_id: uuid.UUID, limit: int = 100) -> list[DecisionOut]:
     get_project(session, project_id)
     rows = session.scalars(
@@ -461,6 +475,8 @@ def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut
             threads_opened=held.get("threads_opened"),
             threads_closed=held.get("threads_closed"),
             flags=flags,
+            approval_mode="HUMAN",
+            release_id=run.release_id,
         )
     else:
         store.clear_drafts(session, project_id, number)

@@ -265,3 +265,16 @@ class ChapterRevisionOut(BaseModel):
     body: str
     reason: str
     created_at: datetime
+
+
+class CanonCommitOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    seq: int
+    kind: str
+    approval_mode: str
+    approved_by: str | None
+    chapter_number: int | None
+    release_id: str | None
+    content_sha256: str
+    created_at: datetime

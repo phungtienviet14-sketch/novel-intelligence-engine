@@ -49,6 +49,8 @@ TABLE_GRANTS: dict[str, str] = {
     "release_channels": "SELECT, INSERT, UPDATE",
     "call_checkpoints": "SELECT, INSERT, DELETE",
     "chapter_revisions": "SELECT, INSERT",
+    "canon_branches": "SELECT, INSERT, UPDATE (head_seq)",
+    "canon_commits": "SELECT, INSERT",
 }
 _SEQUENCES = ("decision_log_id_seq", "egress_events_id_seq")
 _FUNCTIONS = (

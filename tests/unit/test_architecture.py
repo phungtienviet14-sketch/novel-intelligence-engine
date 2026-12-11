@@ -23,7 +23,7 @@ FORBIDDEN = {
     "llm": ("writing", "source", "services", "schemas"),
     "writing": ("services", "schemas"),
 }
-CANON = ("Chapter", "CanonFact", "CanonThread")
+CANON = ("Chapter", "CanonFact", "CanonThread", "CanonBranch", "CanonCommit")
 CANON_WRITER = "nie_core/writing/store.py"
 
 

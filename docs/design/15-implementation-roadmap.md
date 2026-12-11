@@ -90,6 +90,10 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ### 5.1 P3a — Đường commit
 
+> Đã làm một phần (2026-12-11): sửa chương giữ bản cũ (`chapter_revisions`, migration 0013); nhánh `main`
+> và sổ `canon_commits` chỉ thêm, ghi ai duyệt (0014, có backfill). Chưa có `drafts`, `findings`,
+> `approvals`, `CommitService`, `assertions`; `writing_runs` và `canon_facts` vẫn là nguồn chính.
+
 1. `canon_commits` và phần còn lại của `canon_branches`, `drafts`, `findings`, `approvals`, `chapter_revisions`; `CommitService` là đường ghi canon duy nhất. Engine hiện có commit qua `CommitService`, fact giữ dạng `legacy.statement` và được đọc từ `assertions` (ngoại lệ tạm thời: tới P3b engine cũ còn ghi `legacy.statement` và thread không có quote evidence).
 2. Đường commit chọn theo trạng thái draft: `HUMAN_REVIEW` cần `approvals` gắn hash và ghi `approval_mode=HUMAN`; `REVIEWING` chỉ commit khi nhánh `AUTO_GATED` có phê duyệt đứng hợp lệ (`06-narrative-memory-and-canon.md`).
 3. Backfill: nhánh, commit, `canon_facts`, `canon_threads`; chương gắn cờ **không** tạo thêm hàng chương, finding gắn vào chương sẵn có và thao tác "acknowledge legacy chapter" (commit `CORRECTION` được phép trên nhánh `FROZEN`) nâng fact và mở nhánh; `held_chapter_json` → draft `HUMAN_REVIEW` + run `WAITING_FOR_INPUT`, đếm đủ số dòng trước khi bỏ `writing_runs`. Genre profile là `xianxia_vi`.

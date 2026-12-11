@@ -17,6 +17,7 @@ from nie_api.dependencies import (
 from nie_core.config import Settings
 from nie_core.schemas.writing import (
     BibleOut,
+    CanonCommitOut,
     ChapterCorrection,
     ChapterItem,
     ChapterOut,
@@ -172,6 +173,13 @@ def get_chapter_trace(
     project_id: uuid.UUID, number: int, session: Session = Depends(get_session)
 ) -> list[InvocationOut]:
     return service.chapter_trace(session, project_id, number)
+
+
+@router.get("/projects/{project_id}/canon/commits", response_model=list[CanonCommitOut])
+def get_canon_commits(
+    project_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[CanonCommitOut]:
+    return service.canon_commits(session, project_id)
 
 
 @router.get("/releases/{release_id}", response_model=ReleaseOut)

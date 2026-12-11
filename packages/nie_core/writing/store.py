@@ -6,16 +6,19 @@ atomic canon commit.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from nie_core.db.models import (
     CallCheckpoint,
+    CanonBranch,
+    CanonCommit,
     CanonFact,
     CanonThread,
     Chapter,
@@ -36,6 +39,10 @@ MAX_FACTS_PER_CHAPTER = 30
 MAX_THREADS_PER_CHAPTER = 10
 MAX_THREADS_IN_PROMPT = 60
 MIN_CLOSE_MATCH_CHARS = 8
+
+
+# The one person who runs this machine; there is no login.
+OWNER = "owner"
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,6 +262,58 @@ def clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
     )
 
 
+def record_commit(
+    session: Session,
+    project_id: uuid.UUID,
+    *,
+    kind: str,
+    approval_mode: str,
+    content: str,
+    chapter_number: int | None = None,
+    release_id: str | None = None,
+) -> None:
+    """Add the next commit to the story's branch. The caller commits with the change itself."""
+    session.execute(
+        pg_insert(CanonBranch)
+        .values(
+            project_id=project_id,
+            kind=select(
+                case(
+                    (WritingProject.source_revision_id.is_(None), "ORIGINAL"),
+                    else_="CONTINUATION",
+                )
+            )
+            .where(WritingProject.id == project_id)
+            .scalar_subquery(),
+        )
+        .on_conflict_do_nothing(index_elements=["project_id", "name"])
+    )
+    # Locks the branch row until the transaction ends, so sequence numbers cannot collide.
+    branch_id, seq = session.execute(
+        update(CanonBranch)
+        .where(CanonBranch.project_id == project_id, CanonBranch.name == "main")
+        .values(head_seq=CanonBranch.head_seq + 1)
+        .returning(CanonBranch.id, CanonBranch.head_seq)
+    ).one()
+    parent = session.scalar(
+        select(CanonCommit.id).where(CanonCommit.branch_id == branch_id, CanonCommit.seq == seq - 1)
+    )
+    session.add(
+        CanonCommit(
+            project_id=project_id,
+            branch_id=branch_id,
+            seq=seq,
+            parent_commit_id=parent,
+            kind=kind,
+            approval_mode=approval_mode,
+            approved_by=OWNER if approval_mode == "HUMAN" else None,
+            chapter_number=chapter_number,
+            release_id=release_id,
+            content_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        )
+    )
+
+
 def commit_chapter(
     session: Session,
     *,
@@ -268,6 +327,8 @@ def commit_chapter(
     threads_closed: Any,
     flags: dict[str, Any],
     lease: tuple[uuid.UUID, int] | None = None,
+    approval_mode: str = "AUTO_GATED",
+    release_id: str | None = None,
 ) -> bool:
     """Atomically store the chapter, its canon deltas and clear its drafts.
 
@@ -278,11 +339,14 @@ def commit_chapter(
         if lease is not None:
             # Lock the run row: a worker whose lease was taken over can no longer commit.
             current = session.execute(
-                select(WritingRun.lease_epoch).where(WritingRun.id == lease[0]).with_for_update()
-            ).scalar_one_or_none()
-            if current != lease[1]:
+                select(WritingRun.lease_epoch, WritingRun.release_id)
+                .where(WritingRun.id == lease[0])
+                .with_for_update()
+            ).one_or_none()
+            if current is None or current[0] != lease[1]:
                 session.rollback()
                 raise LeaseLost()
+            release_id = release_id or current[1]
         inserted = session.execute(
             pg_insert(Chapter)
             .values(
@@ -336,6 +400,15 @@ def commit_chapter(
                 .where(CanonThread.id.in_(to_close))
                 .values(closed_chapter=number)
             )
+        record_commit(
+            session,
+            project_id,
+            kind="CHAPTER",
+            approval_mode=approval_mode,
+            content=f"{title[:300]}\n{body}",
+            chapter_number=number,
+            release_id=release_id,
+        )
         clear_drafts(session, project_id, number)
         session.commit()
         return True
@@ -350,6 +423,18 @@ def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None
     Facts it introduced are deleted, threads it opened are deleted and threads it closed are
     opened again, so the next attempt starts from the canon as it was before the chapter.
     """
+    chapter = session.scalar(
+        select(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
+    )
+    if chapter is not None:
+        record_commit(
+            session,
+            project_id,
+            kind="RETCON",
+            approval_mode="HUMAN",
+            content=f"{chapter.title}\n{chapter.body}",
+            chapter_number=number,
+        )
     session.execute(
         delete(CanonFact).where(
             CanonFact.project_id == project_id, CanonFact.source_chapter == number
@@ -410,6 +495,14 @@ def correct_chapter(
     chapter.body = body
     chapter.title = (title or chapter.title)[:300]
     chapter.word_count = len(words(body))
+    record_commit(
+        session,
+        project_id,
+        kind="CORRECTION",
+        approval_mode="HUMAN",
+        content=f"{chapter.title}\n{body}",
+        chapter_number=number,
+    )
     return True
 
 
@@ -426,3 +519,11 @@ def seed_canon(
         session.add(CanonFact(project_id=project_id, fact=fact, source_chapter=chapter))
     for thread in threads:
         session.add(CanonThread(project_id=project_id, thread=thread, opened_chapter=chapter))
+    if facts or threads:
+        record_commit(
+            session,
+            project_id,
+            kind="IMPORT",
+            approval_mode="IMPORT",
+            content="\n".join(sorted([*facts, *threads])),
+        )

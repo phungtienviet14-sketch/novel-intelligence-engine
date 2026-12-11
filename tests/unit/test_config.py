@@ -64,3 +64,19 @@ def test_redacted_settings_never_contain_password():
 
 def test_database_name_property():
     assert make().database_name == "nie"
+
+
+def test_owner_url_falls_back_to_the_database_url():
+    assert make(migration_database_url=None).owner_database_url == DB
+    owner = "postgresql+psycopg://owner:ow456@127.0.0.1:5432/nie"
+    assert make(migration_database_url=owner).owner_database_url == owner
+
+
+def test_redacted_settings_hide_the_owner_url_and_the_app_password():
+    dumped = str(
+        make(
+            migration_database_url="postgresql+psycopg://owner:ow456@127.0.0.1:5432/nie",
+            app_db_password="app789",
+        ).redacted()
+    )
+    assert "ow456" not in dumped and "app789" not in dumped

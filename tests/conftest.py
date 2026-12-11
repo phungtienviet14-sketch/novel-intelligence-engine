@@ -65,7 +65,8 @@ def recreate_database(url: str) -> None:
 def scratch_url(suffix: str) -> str:
     """URL of a scratch database next to the configured one, e.g. ``nie_<suffix>_test``."""
     explicit = os.environ.get("NIE_TEST_DATABASE_URL")
-    base = make_url(explicit or Settings().database_url)  # type: ignore[call-arg]
+    # Creating databases and migrating them needs the owner, not the runtime role.
+    base = make_url(explicit or Settings().owner_database_url)  # type: ignore[call-arg]
     return base.set(database=f"nie_{suffix}_test").render_as_string(hide_password=False)
 
 

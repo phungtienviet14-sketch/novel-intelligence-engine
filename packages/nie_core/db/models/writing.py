@@ -278,3 +278,5 @@ class BudgetAccount(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     reserved_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")
+    # All-stories ceiling the runtime role cannot raise; written by the role bootstrap only.
+    ceiling_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))

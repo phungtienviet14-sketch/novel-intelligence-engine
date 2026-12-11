@@ -47,6 +47,44 @@ budget of their own and follow it, so to continue after `budget_exhausted`: rais
 `.env`, run `docker compose up -d`, and start the run again. A story created through the API
 with an explicit `budget_usd` keeps that smaller limit.
 
+With the least-privilege role on (below), the database also stores this ceiling and applies the
+smaller of the two. `docker compose up -d` updates it; for processes run directly on this machine
+run `.\scripts\dev.ps1 migrate` after changing the value.
+
+## Least-privilege database role (optional)
+
+By default the app connects as the database owner and could rewrite its own spend. With the role
+on, the API and worker connect as `nie_app`: the ledger (`llm_usage`, `budget_reservations`,
+`budget_account`) is read-only for it and is written only through database functions, spend
+and egress records cannot be deleted, and it cannot change the schema.
+
+It does not protect against everything: the app still reports the cost of each call itself, sets
+each story's own limit and records rights grants. Only the all-stories ceiling and the records
+already written are out of its reach.
+
+Turn it on:
+
+1. In `.env` set both `NIE_APP_DB_USER=nie_app` and `NIE_APP_DB_PASSWORD=` (a new password,
+   letters and digits only).
+2. `docker compose up -d --build`. The `migrate` service creates or updates the role, then the API
+   and worker connect with it. Check with `docker compose logs migrate`.
+
+For processes run directly on this machine, also set `NIE_MIGRATION_DATABASE_URL` to the owner URL
+and `NIE_DATABASE_URL` to the same URL with the role's name and password, then run
+`.\scripts\dev.ps1 migrate` before `api` and `worker`.
+
+Turn it off:
+
+1. Remove both lines from `.env` (on this machine: also restore the owner URL in
+   `NIE_DATABASE_URL`).
+2. `docker compose up -d` (on this machine: `.\scripts\dev.ps1 migrate`). This also clears the
+   stored ceiling.
+3. Optional, to remove the role itself, as the owner in `psql`:
+   `DROP OWNED BY nie_app; DROP ROLE nie_app;`
+
+After updating the code, run the migrations (`docker compose up -d --build`, or
+`.\scripts\dev.ps1 migrate`) before starting a run: the budget guard needs the database functions.
+
 ## Stopping and restarting
 
 `docker compose stop` gives the worker 90 seconds to finish the current model call and put the

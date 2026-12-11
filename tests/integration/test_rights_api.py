@@ -8,8 +8,10 @@ from datetime import datetime, timedelta
 from typing import get_args
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from nie_api.main import create_app
 from nie_core.db.models import RightsGrant, WritingProject
 from nie_core.db.session import make_session_factory
 from nie_core.llm.rights import has_active_grant
@@ -256,3 +258,22 @@ def test_same_origin_is_the_test_client_default(client, engine):
     pid = make_project(engine)
     response = client.post(url(pid), json=GRANT, headers={"Origin": SAME_ORIGIN})
     assert response.status_code == 201
+
+
+def test_the_reader_can_ask_which_provider_a_grant_must_name(client):
+    # The test app uses the mock provider: nothing leaves the machine, so there is nothing to grant.
+    assert client.get("/api/v1/writing/provider").json() == {
+        "host": "api.deepseek.com",
+        "external": False,
+    }
+
+
+def test_a_real_provider_is_reported_as_external(api_settings, engine):
+    settings = api_settings.model_copy(
+        update={"llm_provider": "openai_compat", "llm_base_url": "https://API.Example.test/v1"}
+    )
+    with TestClient(create_app(settings, engine)) as real:
+        assert real.get("/api/v1/writing/provider").json() == {
+            "host": "api.example.test",
+            "external": True,
+        }

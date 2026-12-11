@@ -172,7 +172,7 @@ Sửa xong thì bấm **Viết đến chương này** lần nữa. Phần đã v
 | Hiện tượng | Cách xử lý |
 |---|---|
 | `Chưa đặt NIE_LLM_API_KEY` | Điền khóa vào `.env`, chạy `docker compose up -d` |
-| `Chưa có quyền gửi nội dung truyện này tới ...` | Ghi quyền cho đúng tên máy chủ trong thông báo (mục 5), rồi bấm viết lại |
+| `Chưa có quyền gửi nội dung truyện này tới ...` | Cho phép ở khối **Quyền gửi nội dung** trên trang đọc (mục 5), rồi bấm viết lại |
 | Lỗi HTTP 401 | Khóa sai |
 | Lỗi HTTP 402 | Tài khoản DeepSeek hết tiền, cần nạp thêm |
 | Trạng thái **hết ngân sách** | Tăng `NIE_LLM_BUDGET_USD`, chạy `docker compose up -d`, bấm viết lại |

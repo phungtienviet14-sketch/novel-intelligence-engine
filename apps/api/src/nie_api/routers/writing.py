@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ from nie_core.schemas.writing import (
     DecisionOut,
     HeldDecision,
     ProjectOut,
+    ProviderOut,
     RightsGrantCreate,
     RightsGrantOut,
     RightsRevokedOut,
@@ -129,6 +131,13 @@ def get_usage(
 @router.get("/projects/{project_id}/bible", response_model=BibleOut)
 def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) -> BibleOut:
     return service.bible(session, project_id)
+
+
+@router.get("/provider", response_model=ProviderOut)
+def get_provider(settings: Settings = Depends(get_settings_dep)) -> ProviderOut:
+    # The same host name OpenAICompatClient hands to the rights gate.
+    host = urlparse(settings.llm_base_url).hostname or "unknown"
+    return ProviderOut(host=host, external=settings.llm_provider != "mock")
 
 
 # A grant opens the gate that lets a story leave the machine, and this API has no login: the

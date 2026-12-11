@@ -27,6 +27,11 @@
   .text p { margin:0 0 1em; text-indent:1.5em; }
   h2 { margin:20px 0 6px; font-size:14px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
   .dec { font-size:13px; padding:3px 0; border-bottom:1px dotted var(--line); }
+  #rights form { display:grid; gap:8px; font-size:14px; }
+  #rights textarea, #rights select { width:100%; min-width:0; }
+  #rights textarea { resize:vertical; }
+  #rights label.check { display:flex; gap:8px; align-items:flex-start; }
+  #rights p { margin:4px 0 8px; font-size:14px; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -52,6 +57,7 @@
 <main>
   <aside>
     <div id="status"><span class="muted">Chưa có truyện nào. Bấm “Truyện mới”.</span></div>
+    <div id="rights" hidden></div>
     <div id="controls" hidden>
       <h2>Chạy tự động</h2>
       <div style="display:flex; gap:6px">
@@ -130,6 +136,7 @@ async function refresh() {
       $("target").value = p.first_chapter === 1 ? 5 : p.first_chapter + p.chapters_written;
     }
     $("controls").hidden = false;
+    await refreshRights(p);
     const chapters = await api("/projects/" + pid + "/chapters");
     $("chapters").replaceChildren(...chapters.map((c) => {
       const row = el("div", { className: "chap" + (c.number === openChapter ? " sel" : "") },
@@ -141,6 +148,77 @@ async function refresh() {
     const decisions = await api("/projects/" + pid + "/decisions?limit=12");
     $("decisions").replaceChildren(...decisions.map((d) => el("div", { className: "dec", textContent: (d.chapter_number ? "ch." + d.chapter_number + " · " : "") + d.kind + ": " + d.detail })));
   } catch (e) { say(e.message, "warn"); }
+}
+
+// Rights: a story leaves this machine only under a grant that names the configured provider.
+const BASIS_VI = { OWN_WORK: "Tác phẩm của tôi", LICENSE: "Có giấy phép", WRITTEN_PERMISSION: "Chủ bản quyền cho phép bằng văn bản",
+  PUBLIC_DOMAIN: "Tác phẩm đã hết bảo hộ", RESEARCH_EXCEPTION: "Ngoại lệ nghiên cứu" };
+let provider = null, rightsKey = null;
+
+async function refreshRights(p) {
+  provider = provider || await api("/provider");
+  const grants = provider.external ? await api("/projects/" + p.id + "/rights") : [];
+  if (p.id !== pid) return;  // another story was picked while waiting
+  const active = grants.filter((g) => g.active && g.allowed_providers.includes(provider.host) && g.permitted_ops.includes("EXTERNAL_PROCESSING"));
+  const key = p.id + ":" + active.map((g) => g.id).join(",");
+  if (key === rightsKey) return;  // keep whatever the owner is typing in the form
+  rightsKey = key;
+  const box = $("rights");
+  let content;
+  if (!provider.external) content = [el("p", { className: "muted", textContent: "Chế độ chạy thử: không gửi gì ra ngoài máy." })];
+  else if (active.length) content = grantedView(p.id, active);
+  else content = grantForm(p);
+  box.replaceChildren(el("h2", { textContent: "Quyền gửi nội dung" }), ...content);
+  box.hidden = false;
+}
+
+function grantedView(projectId, active) {
+  const views = active.map((g) => el("p", {},
+    el("span", { className: "ok", textContent: "Đã cho phép gửi tới " + provider.host + ". " }),
+    el("span", { textContent: (BASIS_VI[g.basis] || g.basis) + (g.expires_at ? ", đến ngày " + new Date(g.expires_at).toLocaleDateString("vi-VN") : ", đến khi thu hồi") + ". " }),
+    el("span", { className: "muted", textContent: "“" + g.attestation_text + "”" })));
+  const button = el("button", { type: "button", textContent: "Thu hồi quyền" });
+  button.onclick = async () => {
+    try {
+      await api("/projects/" + projectId + "/rights", { method: "DELETE" });
+      say("Đã thu hồi quyền.", "ok"); refresh();
+    } catch (err) { say(err.message, "warn"); }
+  };
+  return [...views, button];
+}
+
+function grantForm(p) {
+  const continuation = p.source_chapters > 0;
+  const note = el("p", { textContent: continuation
+    ? "Chưa cho phép: truyện không được gửi đi. Đây là truyện viết tiếp từ sách đã nạp, nên cần người giữ bản quyền cho phép. Nếu không có thì đừng điền."
+    : "Chưa cho phép: truyện không được gửi đi." });
+  const expires = el("select", { name: "expires", ariaLabel: "Thời hạn" },
+    el("option", { value: "30", textContent: "Trong 30 ngày" }),
+    el("option", { value: "365", textContent: "Trong 1 năm" }),
+    el("option", { value: "", textContent: "Đến khi tôi thu hồi" }));
+  const check = el("input", { type: "checkbox", required: true });
+  const checkRow = el("label", { className: "check" }, check, el("span", { textContent: continuation ? "Tôi cam đoan điều ghi trên là đúng." : "Tôi là tác giả truyện này." }));
+  const basis = el("select", { name: "basis", required: true, ariaLabel: "Cơ sở quyền" },
+    el("option", { value: "", textContent: "— Bạn được phép theo cách nào? —" }),
+    ...["LICENSE", "WRITTEN_PERMISSION", "PUBLIC_DOMAIN", "RESEARCH_EXCEPTION"].map((v) => el("option", { value: v, textContent: BASIS_VI[v] })));
+  const proof = el("textarea", { name: "attestation", rows: 3, required: true, minLength: 10, maxLength: 2000, placeholder: "Ai cho phép, bằng cách nào, ngày nào" });
+  const submit = el("button", { type: "submit", className: "primary", textContent: "Cho phép gửi tới " + provider.host });
+  const form = el("form", {}, ...(continuation ? [basis, proof] : []), checkRow, expires, submit);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = {
+      basis: continuation ? basis.value : "OWN_WORK",
+      providers: [provider.host],
+      attestation: continuation ? proof.value.trim() : "Tôi là tác giả của truyện này và cho phép gửi nội dung của nó tới " + provider.host + ".",
+    };
+    if (expires.value) body.expires_days = Number(expires.value);
+    submit.disabled = true;
+    try {
+      await api("/projects/" + p.id + "/rights", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      say("Đã ghi quyền.", "ok"); refresh();
+    } catch (err) { say(err.message, "warn"); submit.disabled = false; }
+  };
+  return [note, form];
 }
 
 async function readChapter(n) {
@@ -157,7 +235,7 @@ async function readChapter(n) {
   refresh();
 }
 
-$("proj").onchange = (e) => { pid = e.target.value; openChapter = null; $("reader").replaceChildren(el("p", { className: "muted", textContent: "Chọn một chương để đọc." })); refresh(); };
+$("proj").onchange = (e) => { pid = e.target.value; openChapter = null; rightsKey = null; $("rights").hidden = true; $("reader").replaceChildren(el("p", { className: "muted", textContent: "Chọn một chương để đọc." })); refresh(); };
 $("btn-new").onclick = () => { $("create").hidden = false; };
 $("btn-cancel-create").onclick = () => { $("create").hidden = true; };
 $("create").onsubmit = async (e) => {

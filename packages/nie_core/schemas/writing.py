@@ -188,3 +188,9 @@ class RightsGrantOut(BaseModel):
 
 class RightsRevokedOut(BaseModel):
     revoked: int
+
+
+class ProviderOut(BaseModel):
+    # The host name a grant must list, and whether stories leave the machine at all (not in mock).
+    host: str
+    external: bool

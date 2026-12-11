@@ -11,7 +11,7 @@ Vietnamese user guide with screenshots: [`docs/HUONG_DAN_SU_DUNG.md`](docs/HUONG
 1. Put your DeepSeek key in `.env` as `NIE_LLM_API_KEY=` (never in chat or Git). Hard budget: `NIE_LLM_BUDGET_USD` (default 5).
 2. `docker compose up -d --build`
 3. Open <http://127.0.0.1:8000/reader>, create a story and note its id.
-4. Record your right to send that story to the provider (default is deny, nothing leaves the machine without it), through the API (see [Rights grants](#rights-grants)) or the CLI:
+4. Record your right to send that story to the provider (default is deny, nothing leaves the machine without it). The reader page has a rights panel for this; the API (see [Rights grants](#rights-grants)) and the CLI do the same:
    `docker compose exec api python -m nie_core.rights_cli grant <story-id> --provider api.deepseek.com --basis OWN_WORK --attest "I am the author of this story"`.
    A continuation of an imported book cannot claim `OWN_WORK`; use `LICENSE`, `PUBLIC_DOMAIN`, `WRITTEN_PERMISSION` or `RESEARCH_EXCEPTION`. Withdraw it with `... rights_cli revoke <story-id>`.
 5. Enter a chapter number and press run.
@@ -23,6 +23,8 @@ Prompt context stays bounded: only the last 25 chapter summaries, 120 facts and 
 ## Rights grants
 
 Content of a story is sent to an external provider only while an active grant names that provider's host name (the host of `NIE_LLM_BASE_URL`). The gate is checked before every attempt of every call and each decision is recorded. The mock provider needs no grant.
+
+`GET /api/v1/writing/provider` returns that host name (`host`) and whether stories leave the machine at all (`external`, false for the mock provider).
 
 | Request under `/api/v1/writing/projects/{id}/rights` | Effect |
 |---|---|

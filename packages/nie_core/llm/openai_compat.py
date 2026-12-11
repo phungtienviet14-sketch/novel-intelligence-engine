@@ -89,6 +89,7 @@ class OpenAICompatClient:
             usage = data.get("usage") or {}
             tokens_in = int(usage.get("prompt_tokens") or 0)
             tokens_out = int(usage.get("completion_tokens") or 0)
+            cached = int(usage.get("prompt_cache_hit_tokens") or 0)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError):
             raise LlmTransientError("phản hồi sai định dạng", may_be_billed=True) from None
         estimated = not (tokens_in and tokens_out)
@@ -96,4 +97,19 @@ class OpenAICompatClient:
             tokens_in = sum(len(m["content"]) for m in messages) // 3
         if not tokens_out:
             tokens_out = len(text) // 3
-        return LlmResult(text, tokens_in, tokens_out, model, finish, estimated)
+        return LlmResult(
+            text,
+            tokens_in,
+            tokens_out,
+            model,
+            finish,
+            estimated,
+            tokens_in_cached=cached,
+            model_returned=_optional(data.get("model")),
+            request_id=_optional(data.get("id")),
+            system_fingerprint=_optional(data.get("system_fingerprint")),
+        )
+
+
+def _optional(value: object) -> str | None:
+    return str(value) if value else None

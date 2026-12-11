@@ -5,7 +5,6 @@ from nie_core.db.models.source import SourceChapter, SourceNote
 from nie_core.db.models.system import WorkerHeartbeat
 from nie_core.db.models.writing import (
     BudgetAccount,
-    BudgetReservation,
     CanonFact,
     CanonThread,
     Chapter,
@@ -13,6 +12,7 @@ from nie_core.db.models.writing import (
     DecisionLog,
     EgressEvent,
     LlmUsage,
+    ModelInvocation,
     RightsGrant,
     SceneDraft,
     WritingProject,
@@ -21,7 +21,6 @@ from nie_core.db.models.writing import (
 
 __all__ = [
     "BudgetAccount",
-    "BudgetReservation",
     "EgressEvent",
     "RightsGrant",
     "CanonFact",
@@ -30,6 +29,7 @@ __all__ = [
     "ChapterPlan",
     "DecisionLog",
     "LlmUsage",
+    "ModelInvocation",
     "NovelProject",
     "NovelSource",
     "SceneDraft",

@@ -65,6 +65,10 @@ class LlmResult:
     model: str
     finish_reason: str = "stop"
     usage_estimated: bool = False  # the provider reported no usage: the counts are guesses
+    tokens_in_cached: int = 0
+    model_returned: str | None = None
+    request_id: str | None = None
+    system_fingerprint: str | None = None
 
 
 class LlmClient(Protocol):

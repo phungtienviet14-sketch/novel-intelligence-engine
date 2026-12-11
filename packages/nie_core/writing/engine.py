@@ -496,6 +496,13 @@ class WritingEngine:
 
     # ------------------------------------------------------------------ chapter
     def write_chapter(self, number: int) -> ChapterResult:
+        self.llm.chapter_number = number  # the ledger records which chapter each call served
+        try:
+            return self._write_chapter(number)
+        finally:
+            self.llm.chapter_number = None
+
+    def _write_chapter(self, number: int) -> ChapterResult:
         with self.sf() as session:
             existing = store.get_chapter(session, self.project_id, number)
             if existing is not None:

@@ -194,3 +194,30 @@ class ProviderOut(BaseModel):
     # The host name a grant must list, and whether stories leave the machine at all (not in mock).
     host: str
     external: bool
+
+
+class InvocationOut(BaseModel):
+    """One attempt of a model call. Prompt and answer stay on disk, named by their hashes."""
+
+    model_config = ConfigDict(from_attributes=True, protected_namespaces=())
+
+    id: uuid.UUID
+    call_id: uuid.UUID
+    attempt_no: int
+    run_id: uuid.UUID | None
+    role: str
+    purpose: str
+    provider: str
+    model_requested: str
+    model_returned: str | None
+    status: str
+    finish_reason: str | None
+    error_detail: str | None
+    tokens_in: int | None
+    tokens_out: int | None
+    reserved_usd: float
+    cost_usd: float | None
+    latency_ms: int | None
+    request_sha256: str | None
+    response_sha256: str | None
+    created_at: datetime

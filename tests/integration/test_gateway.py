@@ -7,10 +7,11 @@ from decimal import Decimal
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
-from nie_core.db.models import BudgetReservation, LlmUsage, WritingProject
+from nie_core.db.models import ModelInvocation, WritingProject
+from nie_core.llm.artifacts import load_artifact
 from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.openai_compat import OpenAICompatClient
 from nie_core.llm.types import LlmFatalError, LlmFormatError, LlmTransientError, LlmTruncated
@@ -78,8 +79,9 @@ def setup(engine, api_settings):
 
     def charged() -> list[Decimal]:
         with sf() as s:
-            assert s.scalar(select(func.count()).select_from(BudgetReservation)) == 0
-            return list(s.scalars(select(LlmUsage.usd).order_by(LlmUsage.created_at)))
+            rows = s.scalars(select(ModelInvocation).order_by(ModelInvocation.created_at)).all()
+        assert all(row.status != "RESERVED" for row in rows)  # no hold is left behind
+        return [row.cost_usd for row in rows if row.cost_usd]
 
     return build, charged
 
@@ -167,3 +169,23 @@ def test_a_refused_request_costs_nothing(setup):
         call()
     assert len(sent) == 1
     assert charged() == []
+
+
+def test_each_attempt_is_traceable_to_what_was_sent_and_received(setup, engine, api_settings):
+    build, _ = setup
+    call, _, _ = build(httpx.ReadTimeout("slow"), ok("chữ trả về"))
+    call()
+    with sessionmaker(engine)() as s:
+        first, second = s.scalars(
+            select(ModelInvocation).order_by(ModelInvocation.attempt_no)
+        ).all()
+    assert (first.call_id, first.attempt_no, first.status) == (
+        second.call_id,
+        1,
+        "OUTCOME_UNKNOWN",
+    )
+    assert second.attempt_no == 2 and second.status == "OK" and second.egress_event_id
+    root = api_settings.data_root
+    assert load_artifact(root, second.request_sha256)["messages"] == MSG
+    assert load_artifact(root, second.response_sha256)["text"] == "chữ trả về"
+    assert first.response_sha256 is None

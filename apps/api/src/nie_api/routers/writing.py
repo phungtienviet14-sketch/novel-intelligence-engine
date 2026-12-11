@@ -21,6 +21,7 @@ from nie_core.schemas.writing import (
     ChapterOut,
     DecisionOut,
     HeldDecision,
+    InvocationOut,
     ProjectOut,
     ProviderOut,
     RightsGrantCreate,
@@ -131,6 +132,13 @@ def get_usage(
 @router.get("/projects/{project_id}/bible", response_model=BibleOut)
 def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) -> BibleOut:
     return service.bible(session, project_id)
+
+
+@router.get("/projects/{project_id}/chapters/{number}/trace", response_model=list[InvocationOut])
+def get_chapter_trace(
+    project_id: uuid.UUID, number: int, session: Session = Depends(get_session)
+) -> list[InvocationOut]:
+    return service.chapter_trace(session, project_id, number)
 
 
 @router.get("/provider", response_model=ProviderOut)

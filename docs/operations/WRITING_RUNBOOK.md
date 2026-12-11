@@ -69,6 +69,12 @@ budget of their own and follow it, so to continue after `budget_exhausted`: rais
 `.env`, run `docker compose up -d`, and start the run again. A story created through the API
 with an explicit `budget_usd` keeps that smaller limit.
 
+Every attempt of a model call is one row in `model_invocations`, written before the request is
+sent. An attempt that failed but may have been billed (timeout, server error, unreadable answer,
+or a process that died) counts at its worst-case price with status `OUTCOME_UNKNOWN`, so the
+total can read higher than the provider's invoice, never lower. Check the provider's own page
+for the real bill. `llm_usage` is the old table, kept read-only and no longer written.
+
 With the least-privilege role on (below), the database also stores this ceiling and applies the
 smaller of the two. `docker compose up -d` updates it; for processes run directly on this machine
 run `.\scripts\dev.ps1 migrate` after changing the value.
@@ -76,7 +82,7 @@ run `.\scripts\dev.ps1 migrate` after changing the value.
 ## Least-privilege database role (optional)
 
 By default the app connects as the database owner and could rewrite its own spend. With the role
-on, the API and worker connect as `nie_app`: the ledger (`llm_usage`, `budget_reservations`,
+on, the API and worker connect as `nie_app`: the ledger (`model_invocations`, `llm_usage`,
 `budget_account`) is read-only for it and is written only through database functions, spend
 and egress records cannot be deleted, and it cannot change the schema.
 
@@ -126,5 +132,9 @@ from the last accepted scene.
 
 - Cost per role and model: `GET /api/v1/writing/projects/{id}/usage`
 - Why a choice was made: decision log in the reader or `/decisions`
+- Every model call behind a chapter: `GET /api/v1/writing/projects/{id}/chapters/{n}/trace`
+- The exact prompt and answer of a call: `data/artifacts/<first 2 characters>/<hash>.json`,
+  where the hash is `request_sha256` or `response_sha256` from the trace. These files hold
+  story text; back them up with the database.
 - API docs: <http://127.0.0.1:8000/api/docs>
 - Worker logs: `docker compose logs -f worker` (JSON, secrets redacted)

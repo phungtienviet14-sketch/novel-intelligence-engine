@@ -37,21 +37,23 @@ def has_active_grant(session: Session, project_id: uuid.UUID, provider: str) -> 
 
 def check_egress(
     sf: sessionmaker[Session], project_id: uuid.UUID, provider: str, model: str
-) -> None:
+) -> int:
+    """Log the decision and return its id, or raise RightsDenied."""
     with sf() as session:
         allowed = has_active_grant(session, project_id, provider)
-        session.add(
-            EgressEvent(
-                project_id=project_id,
-                provider=provider[:40],
-                model=model[:80],
-                decision="ALLOW" if allowed else "DENY",
-                reason="active grant" if allowed else "no active grant for provider",
-            )
+        event = EgressEvent(
+            project_id=project_id,
+            provider=provider[:40],
+            model=model[:80],
+            decision="ALLOW" if allowed else "DENY",
+            reason="active grant" if allowed else "no active grant for provider",
         )
+        session.add(event)
         session.commit()
+        event_id = event.id
     if not allowed:
         raise RightsDenied(
             f"Chưa có quyền gửi nội dung truyện này tới '{provider}'. Ghi quyền bằng: "
             "python -m nie_core.rights_cli grant ... (xem README)."
         )
+    return event_id

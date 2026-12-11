@@ -14,7 +14,7 @@ from nie_core.config import Settings
 from nie_core.db.models import (
     Chapter,
     DecisionLog,
-    LlmUsage,
+    ModelInvocation,
     SourceChapter,
     SourceNote,
     WritingProject,
@@ -29,6 +29,7 @@ from nie_core.schemas.writing import (
     ChapterOut,
     DecisionOut,
     HeldChapterOut,
+    InvocationOut,
     ProjectOut,
     RunOut,
     UsageOut,
@@ -125,7 +126,9 @@ def _source_progress(session: Session, project: WritingProject) -> tuple[int, in
 
 def overview(session: Session, project: WritingProject, ceiling: float) -> ProjectOut:
     spent = session.scalar(
-        select(func.coalesce(func.sum(LlmUsage.usd), 0)).where(LlmUsage.project_id == project.id)
+        select(func.coalesce(func.sum(ModelInvocation.cost_usd), 0)).where(
+            ModelInvocation.project_id == project.id
+        )
     )
     chapters, words = session.execute(
         select(func.count(), func.coalesce(func.sum(Chapter.word_count), 0)).where(
@@ -301,20 +304,35 @@ def list_decisions(session: Session, project_id: uuid.UUID, limit: int = 100) ->
     ]
 
 
+def chapter_trace(session: Session, project_id: uuid.UUID, number: int) -> list[InvocationOut]:
+    """Every model call made while working on one chapter, oldest first."""
+    get_project(session, project_id)
+    rows = session.scalars(
+        select(ModelInvocation)
+        .where(ModelInvocation.project_id == project_id, ModelInvocation.chapter_number == number)
+        .order_by(ModelInvocation.created_at, ModelInvocation.attempt_no)
+    )
+    return [InvocationOut.model_validate(row) for row in rows]
+
+
 def usage(session: Session, project_id: uuid.UUID, ceiling: float) -> UsageOut:
     project = get_project(session, project_id)
     rows = session.execute(
         select(
-            LlmUsage.role,
-            LlmUsage.model,
+            ModelInvocation.role,
+            ModelInvocation.model_requested,
             func.count(),
-            func.sum(LlmUsage.tokens_in),
-            func.sum(LlmUsage.tokens_out),
-            func.sum(LlmUsage.usd),
+            func.sum(ModelInvocation.tokens_in),
+            func.sum(ModelInvocation.tokens_out),
+            func.sum(ModelInvocation.cost_usd),
         )
-        .where(LlmUsage.project_id == project_id)
-        .group_by(LlmUsage.role, LlmUsage.model)
-        .order_by(LlmUsage.role)
+        # attempts that were billed, or may have been
+        .where(
+            ModelInvocation.project_id == project_id,
+            ModelInvocation.status.in_(("OK", "OUTCOME_UNKNOWN")),
+        )
+        .group_by(ModelInvocation.role, ModelInvocation.model_requested)
+        .order_by(ModelInvocation.role)
     ).all()
     out = [
         UsageRow(

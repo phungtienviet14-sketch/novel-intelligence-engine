@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from nie_core.db.models import (
     CanonFact,
     CanonThread,
-    LlmUsage,
+    ModelInvocation,
     NovelProject,
     NovelSource,
     SourceChapter,
@@ -113,8 +113,9 @@ class SourceStudy:
     def _spent_reading(self) -> float:
         with self.sf() as session:
             total = session.scalar(
-                select(func.coalesce(func.sum(LlmUsage.usd), 0)).where(
-                    LlmUsage.project_id == self.project_id, LlmUsage.purpose.in_(_PURPOSES)
+                select(func.coalesce(func.sum(ModelInvocation.cost_usd), 0)).where(
+                    ModelInvocation.project_id == self.project_id,
+                    ModelInvocation.purpose.in_(_PURPOSES),
                 )
             )
         return float(total or 0)

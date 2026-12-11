@@ -256,19 +256,66 @@ class EgressEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class BudgetReservation(Base):
-    """Worst-case cost held before a call; settled to the real cost after it."""
+class ModelInvocation(Base):
+    """The cost ledger: one row per attempt of a model call (migration 0009).
 
-    __tablename__ = "budget_reservations"
+    RESERVED (``cost_usd`` still NULL) holds ``reserved_usd`` until the attempt is settled.
+    Written only through the ``nie_budget_*`` database functions.
+    """
+
+    __tablename__ = "model_invocations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('RESERVED', 'OK', 'ERROR', 'OUTCOME_UNKNOWN')", name="status_valid"
+        ),
+        CheckConstraint("(status = 'RESERVED') = (cost_usd IS NULL)", name="cost_when_settled"),
+        CheckConstraint(
+            "reserved_usd >= 0 AND (cost_usd IS NULL OR cost_usd >= 0)", name="amounts_positive"
+        ),
+        Index("ix_model_invocations_project_id_chapter", "project_id", "chapter_number"),
+        Index(
+            "ix_model_invocations_reserved",
+            "created_at",
+            postgresql_where=text("status = 'RESERVED'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
     )
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), index=True
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("writing_runs.id", ondelete="SET NULL")
     )
+    chapter_number: Mapped[int | None] = mapped_column(Integer)
+    # Attempts of the same call share call_id.
+    call_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    attempt_no: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(40))
+    model_requested: Mapped[str] = mapped_column(String(80))
+    model_returned: Mapped[str | None] = mapped_column(String(80))
+    purpose: Mapped[str] = mapped_column(String(40), server_default="")
+    params_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    tokens_in: Mapped[int | None] = mapped_column(Integer)
+    tokens_in_cached: Mapped[int | None] = mapped_column(Integer)
+    tokens_out: Mapped[int | None] = mapped_column(Integer)
+    usage_estimated: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     reserved_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    status: Mapped[str] = mapped_column(String(16))
+    finish_reason: Mapped[str | None] = mapped_column(String(40))
+    error_detail: Mapped[str | None] = mapped_column(String(120))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    provider_request_id: Mapped[str | None] = mapped_column(String(120))
+    system_fingerprint: Mapped[str | None] = mapped_column(String(120))
+    request_sha256: Mapped[str | None] = mapped_column(String(64))
+    response_sha256: Mapped[str | None] = mapped_column(String(64))
+    egress_event_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BudgetAccount(Base):

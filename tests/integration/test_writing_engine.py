@@ -13,7 +13,7 @@ from nie_core.db.models import (
     CanonFact,
     Chapter,
     DecisionLog,
-    LlmUsage,
+    ModelInvocation,
     SceneDraft,
     WritingProject,
 )
@@ -120,7 +120,7 @@ def test_writes_one_chapter_end_to_end(engine, settings):
         assert project.bible_md and project.chosen_premise_json
     assert count(env, CanonFact) >= 1
     assert count(env, SceneDraft) == 0
-    assert count(env, LlmUsage) > 10
+    assert count(env, ModelInvocation) > 10
     assert count(env, DecisionLog) > 3
 
 
@@ -249,4 +249,4 @@ def test_budget_is_a_hard_stop(engine, settings):
 
 def _usage(env: Env):
     with env.sf() as s:
-        return list(s.scalars(select(LlmUsage.usd)))
+        return list(s.scalars(select(ModelInvocation.cost_usd)))

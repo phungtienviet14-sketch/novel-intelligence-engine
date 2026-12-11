@@ -72,6 +72,14 @@ def scratch_url(suffix: str) -> str:
     return base.set(database=f"{prefix}_{suffix}_test").render_as_string(hide_password=False)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _scratch_data_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Model artifacts and imports of a test run stay out of the real data folder."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("NIE_DATA_ROOT", str(tmp_path_factory.mktemp("data")))
+        yield
+
+
 @pytest.fixture(scope="session")
 def test_database_url() -> str:
     explicit = os.environ.get("NIE_TEST_DATABASE_URL")

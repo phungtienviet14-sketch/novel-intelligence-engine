@@ -42,14 +42,13 @@ TABLE_GRANTS: dict[str, str] = {
     "rights_grants": "SELECT, INSERT, UPDATE (revoked_at)",
     "egress_events": "SELECT, INSERT",
     "llm_usage": "SELECT",
-    "budget_reservations": "SELECT",
+    "model_invocations": "SELECT",
     "budget_account": "SELECT",
 }
 _SEQUENCES = ("decision_log_id_seq", "egress_events_id_seq")
 _FUNCTIONS = (
-    "public.nie_budget_reserve(uuid, numeric, numeric, numeric)",
-    "public.nie_budget_settle(uuid, uuid, text, text, text, integer, integer, numeric)",
-    "public.nie_budget_release(uuid, uuid)",
+    "public.nie_budget_reserve(uuid, numeric, numeric, numeric, jsonb)",
+    "public.nie_budget_settle(uuid, uuid, jsonb)",
 )
 _ATTRIBUTES = sql.SQL(
     "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD {}"

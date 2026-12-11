@@ -238,6 +238,7 @@ def execute_run(
         project_id,
         budget_usd=budget,
         before_call=_heartbeat_hook(session_factory, run_id, held_epoch, stop_event),
+        run_id=run_id,
     )
     engine = WritingEngine(
         session_factory,

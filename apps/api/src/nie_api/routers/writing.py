@@ -137,7 +137,8 @@ def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) ->
 def list_rights(
     project_id: uuid.UUID, session: Session = Depends(get_session)
 ) -> list[RightsGrantOut]:
-    return rights_service.list_grants(session, project_id)
+    grants = rights_service.list_grants(session, project_id)
+    return [RightsGrantOut.model_validate(grant) for grant in grants]
 
 
 @router.post(
@@ -149,7 +150,7 @@ def list_rights(
 def grant_rights(
     project_id: uuid.UUID, body: RightsGrantCreate, session: Session = Depends(get_session)
 ) -> RightsGrantOut:
-    return rights_service.grant(
+    grant = rights_service.grant(
         session,
         project_id,
         basis=body.basis,
@@ -158,6 +159,7 @@ def grant_rights(
         created_by="api",
         expires_days=body.expires_days,
     )
+    return RightsGrantOut.model_validate(grant)
 
 
 @router.delete(

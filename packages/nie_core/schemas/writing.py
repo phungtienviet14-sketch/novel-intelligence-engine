@@ -177,7 +177,8 @@ class RightsGrantOut(BaseModel):
     expires_at: datetime | None
     revoked_at: datetime | None
 
-    @computed_field
+    # mypy cannot type a decorated property; pydantic documents this narrow ignore for it.
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def active(self) -> bool:
         if self.revoked_at is not None:

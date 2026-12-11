@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import httpx
+import psycopg
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
@@ -129,7 +130,9 @@ def run_sql(engine: Engine, sql: str, **params):
 def assert_refused(engine: Engine, sql: str, sqlstate: str = "42501", **params) -> None:
     with pytest.raises(DBAPIError) as info:
         run_sql(engine, sql, **params)
-    assert info.value.orig.sqlstate == sqlstate, str(info.value.orig)
+    orig = info.value.orig
+    assert isinstance(orig, psycopg.Error)
+    assert orig.sqlstate == sqlstate, str(orig)
 
 
 def reserve(engine: Engine, pid: uuid.UUID, worst: str, *, cap: str = "100", ceiling: str = "100"):
@@ -157,7 +160,7 @@ def release(engine: Engine, rid: uuid.UUID, pid: uuid.UUID) -> None:
 
 def count(engine: Engine, model) -> int:
     with make_session_factory(engine)() as s:
-        return s.scalar(select(func.count()).select_from(model))
+        return s.scalars(select(func.count()).select_from(model)).one()
 
 
 # ---- what the role may not do --------------------------------------------------------
@@ -429,6 +432,7 @@ def test_a_role_with_memberships_is_refused(appdb):
 def _execute(appdb: AppDb, client: MockLlm | None = None) -> None:
     sf = make_session_factory(appdb.app)
     run_id = claim_run(sf, "role-worker", 120)
+    assert run_id is not None
     execute_run(
         run_id,
         session_factory=sf,

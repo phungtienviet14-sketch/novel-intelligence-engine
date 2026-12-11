@@ -45,7 +45,7 @@ def allowed(engine, project_id, provider="api.deepseek.com") -> bool:
 
 def grants(engine) -> int:
     with make_session_factory(engine)() as s:
-        return s.scalar(select(func.count()).select_from(RightsGrant))
+        return s.scalars(select(func.count()).select_from(RightsGrant)).one()
 
 
 def test_the_basis_enum_matches_the_service():

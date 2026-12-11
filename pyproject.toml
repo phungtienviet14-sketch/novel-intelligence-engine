@@ -50,6 +50,9 @@ ignore = ["B008", "E501"]
 
 [tool.mypy]
 python_version = "3.12"
+files = ["packages", "apps", "workers", "tests"]
+# Teaches mypy the constructor of a BaseSettings subclass (``_env_file`` and the field aliases).
+plugins = ["pydantic.mypy"]
 mypy_path = "packages:apps/api/src:workers/src"
 ignore_missing_imports = true
 explicit_package_bases = true

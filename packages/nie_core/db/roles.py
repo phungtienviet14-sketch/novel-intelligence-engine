@@ -145,8 +145,11 @@ def main(argv: list[str] | None = None, *, settings: Settings | None = None) -> 
             except SQLAlchemyError as exc:
                 _say(f"Không xoá được trần đã lưu ({type(exc).__name__}).", sys.stderr)
             return 0
-        with engine.begin() as conn, conn.connection.driver_connection.cursor() as cur:
-            _apply(cur, user, password.get_secret_value(), settings.llm_budget_usd)
+        with engine.begin() as conn:
+            raw = conn.connection.driver_connection
+            assert raw is not None  # a connection that has just begun always has one
+            with raw.cursor() as cur:
+                _apply(cur, user, password.get_secret_value(), settings.llm_budget_usd)
     except UnsafeRole as exc:
         _say(str(exc), sys.stderr)
         return 1

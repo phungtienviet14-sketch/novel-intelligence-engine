@@ -49,7 +49,7 @@ INSIDE_SCENE_TWO = 9
 
 def drafts(engine) -> int:
     with make_session_factory(engine)() as s:
-        return s.scalar(select(func.count()).select_from(SceneDraft))
+        return s.scalars(select(func.count()).select_from(SceneDraft)).one()
 
 
 def test_shutdown_mid_chapter_requeues_and_resumes(engine, settings):

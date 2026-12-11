@@ -30,6 +30,27 @@ from nie_core.db.base import Base
 from nie_core.domain.enums import RunStatus, WritingStatus, check_in
 
 _FK_PROJECT = "writing_projects.id"
+_FK_RELEASE = "harness_releases.release_id"
+
+
+class HarnessRelease(Base):
+    """A manifest of code, prompts and model settings, named by its own hash."""
+
+    __tablename__ = "harness_releases"
+
+    release_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    manifest_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReleaseChannel(Base):
+    __tablename__ = "release_channels"
+    __table_args__ = (CheckConstraint("channel IN ('stable')", name="channel_valid"),)
+
+    channel: Mapped[str] = mapped_column(String(16), primary_key=True)
+    release_id: Mapped[str] = mapped_column(ForeignKey(_FK_RELEASE))
+    previous_release_id: Mapped[str | None] = mapped_column(String(64))
+    moved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class WritingProject(Base):
@@ -207,6 +228,8 @@ class WritingRun(Base):
     lease_epoch: Mapped[int] = mapped_column(BigInteger, server_default="0")
     # A chapter that failed review and is held for the owner instead of entering canon.
     held_chapter_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The release of the last claim; each model call also records its own.
+    release_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_RELEASE))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -316,6 +339,7 @@ class ModelInvocation(Base):
     request_sha256: Mapped[str | None] = mapped_column(String(64))
     response_sha256: Mapped[str | None] = mapped_column(String(64))
     egress_event_id: Mapped[int | None] = mapped_column(BigInteger)
+    release_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_RELEASE))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

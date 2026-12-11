@@ -30,6 +30,7 @@ from nie_core.llm.types import (
     RunInterrupted,
 )
 from nie_core.logging import redact
+from nie_core.releases import current_release
 from nie_core.writing import store
 from nie_core.writing.engine import ChapterHeld, WritingEngine
 
@@ -249,6 +250,19 @@ def execute_run(
         fail(str(exc))
         return
 
+    try:
+        release_id = current_release(session_factory, settings)
+    except OSError as exc:  # the data folder cannot be written
+        fail(f"Không ghi được bản phát hành: {type(exc).__name__}")
+        return
+    with session_factory() as session:
+        session.execute(
+            update(WritingRun)
+            .where(WritingRun.id == run_id, WritingRun.lease_epoch == held_epoch)
+            .values(release_id=release_id)
+        )
+        session.commit()
+
     llm = BudgetedLlm(
         llm_client,
         session_factory,
@@ -257,6 +271,7 @@ def execute_run(
         budget_usd=budget,
         before_call=_heartbeat_hook(session_factory, run_id, held_epoch, stop_event),
         run_id=run_id,
+        release_id=release_id,
     )
     engine = WritingEngine(
         session_factory,

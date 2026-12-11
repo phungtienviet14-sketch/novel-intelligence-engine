@@ -24,6 +24,7 @@ from nie_core.schemas.writing import (
     InvocationOut,
     ProjectOut,
     ProviderOut,
+    ReleaseOut,
     RightsGrantCreate,
     RightsGrantOut,
     RightsRevokedOut,
@@ -143,6 +144,11 @@ def get_chapter_trace(
     project_id: uuid.UUID, number: int, session: Session = Depends(get_session)
 ) -> list[InvocationOut]:
     return service.chapter_trace(session, project_id, number)
+
+
+@router.get("/releases/{release_id}", response_model=ReleaseOut)
+def get_release(release_id: str, session: Session = Depends(get_session)) -> ReleaseOut:
+    return service.get_release(session, release_id)
 
 
 def _provider_host(settings: Settings) -> str:

@@ -4,10 +4,12 @@ import uuid
 import pytest
 from sqlalchemy import func, select, text
 
-from nie_core.db.models import Chapter, DecisionLog, WritingProject, WritingRun
+from nie_core.db.models import Chapter, DecisionLog, ReleaseChannel, WritingProject, WritingRun
 from nie_core.db.session import make_session_factory
+from nie_core.llm.artifacts import load_artifact
 from nie_core.llm.mock import MockLlm, default_responder, task_of
 from nie_core.llm.types import LlmFatalError, LlmTransientError
+from nie_core.releases import current_release
 from nie_core.services import rights
 from nie_core.services import writing as service
 from nie_core.writing.runner import claim_run, execute_run
@@ -275,3 +277,32 @@ def test_withdrawn_rights_park_the_run_and_a_new_grant_resumes_it(engine, settin
     execute(engine, real, run_id, client)
     assert run_row(engine, run_id).status == "succeeded"
     assert chapters(engine, pid) == 1
+
+
+def test_a_chapter_traces_back_to_its_release_prompt_and_answer(engine, settings):
+    pid = make_project(engine)
+    execute(engine, settings, queue(engine, pid, 1), MockLlm())
+    sf = make_session_factory(engine)
+    with sf() as s:
+        calls = service.chapter_trace(s, pid, 1)
+        assert calls and len({c.release_id for c in calls}) == 1
+        release = service.get_release(s, calls[0].release_id).manifest_json
+        channel = s.get_one(ReleaseChannel, "stable")
+    assert channel.release_id == calls[0].release_id
+    assert release["model_writer"] == settings.llm_model_writer
+    prompt_source = load_artifact(settings.data_root, release["prompts"]["writing/prompts.py"])
+    assert "[[TASK:" in prompt_source["source"]
+    sent = load_artifact(settings.data_root, calls[0].request_sha256)
+    assert sent["messages"][-1]["content"].startswith("[[TASK:")
+
+
+def test_another_model_is_another_release_and_the_channel_follows(engine, settings):
+    sf = make_session_factory(engine)
+    first = current_release(sf, settings)
+    assert current_release(sf, settings) == first  # nothing changed, nothing new
+    other = settings.model_copy(update={"llm_model_writer": "mock-writer-2"})
+    second = current_release(sf, other)
+    with sf() as s:
+        channel = s.get_one(ReleaseChannel, "stable")
+    assert second != first
+    assert (channel.release_id, channel.previous_release_id) == (second, first)

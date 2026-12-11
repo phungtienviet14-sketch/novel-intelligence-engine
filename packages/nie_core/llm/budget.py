@@ -62,6 +62,7 @@ class BudgetedLlm:
         budget_usd: float,
         before_call: Callable[[], None] | None = None,
         run_id: uuid.UUID | None = None,
+        release_id: str | None = None,
     ) -> None:
         self._client = client
         self._sf = session_factory
@@ -70,6 +71,7 @@ class BudgetedLlm:
         self.budget_usd = budget_usd
         self._before_call = before_call
         self._run_id = run_id
+        self._release_id = release_id
         # Set by the engine while it works on one chapter, so calls can be traced back to it.
         self.chapter_number: int | None = None
 
@@ -156,6 +158,7 @@ class BudgetedLlm:
             worst_case,
             {
                 "run_id": str(self._run_id) if self._run_id else None,
+                "release_id": self._release_id,
                 "chapter_number": self.chapter_number,
                 "call_id": str(call_id),
                 "attempt_no": attempt,

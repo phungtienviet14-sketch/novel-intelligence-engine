@@ -75,13 +75,13 @@ BEGIN
 
     INSERT INTO public.model_invocations (
         project_id, run_id, chapter_number, call_id, attempt_no, role, provider,
-        model_requested, purpose, params_json, request_sha256, reserved_usd, status)
+        model_requested, purpose, params_json, request_sha256, release_id, reserved_usd, status)
     VALUES (
         p_project_id, (p_call->>'run_id')::uuid, (p_call->>'chapter_number')::integer,
         (p_call->>'call_id')::uuid, (p_call->>'attempt_no')::integer,
         left(p_call->>'role', 16), left(p_call->>'provider', 40), left(p_call->>'model', 80),
         left(COALESCE(p_call->>'purpose', ''), 40), COALESCE(p_call->'params', '{{}}'::jsonb),
-        p_call->>'request_sha256', p_worst_case, 'RESERVED')
+        p_call->>'request_sha256', p_call->>'release_id', p_worst_case, 'RESERVED')
     RETURNING id INTO reservation_id;
 END
 $$
@@ -169,6 +169,7 @@ def upgrade() -> None:
         sa.Column("request_sha256", sa.String(64)),
         sa.Column("response_sha256", sa.String(64)),
         sa.Column("egress_event_id", sa.BigInteger()),
+        sa.Column("release_id", sa.String(64)),  # foreign key added with the table, in 0011
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),

@@ -14,6 +14,7 @@ from nie_core.config import Settings
 from nie_core.db.models import (
     Chapter,
     DecisionLog,
+    HarnessRelease,
     ModelInvocation,
     SourceChapter,
     SourceNote,
@@ -32,6 +33,7 @@ from nie_core.schemas.writing import (
     HeldChapterOut,
     InvocationOut,
     ProjectOut,
+    ReleaseOut,
     RunOut,
     UsageOut,
     UsageRow,
@@ -339,6 +341,13 @@ def chapter_trace(session: Session, project_id: uuid.UUID, number: int) -> list[
         .order_by(ModelInvocation.created_at, ModelInvocation.attempt_no)
     )
     return [InvocationOut.model_validate(row) for row in rows]
+
+
+def get_release(session: Session, release_id: str) -> ReleaseOut:
+    release = session.get(HarnessRelease, release_id)
+    if release is None:
+        raise NotFoundError("Không tìm thấy bản phát hành.")
+    return ReleaseOut.model_validate(release)
 
 
 def usage(session: Session, project_id: uuid.UUID, ceiling: float) -> UsageOut:

@@ -230,4 +230,13 @@ class InvocationOut(BaseModel):
     latency_ms: int | None
     request_sha256: str | None
     response_sha256: str | None
+    release_id: str | None
+    created_at: datetime
+
+
+class ReleaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    release_id: str
+    manifest_json: dict[str, Any]
     created_at: datetime

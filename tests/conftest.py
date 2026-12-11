@@ -67,7 +67,9 @@ def scratch_url(suffix: str) -> str:
     explicit = os.environ.get("NIE_TEST_DATABASE_URL")
     # Creating databases and migrating them needs the owner, not the runtime role.
     base = make_url(explicit or Settings().owner_database_url)  # type: ignore[call-arg]
-    return base.set(database=f"nie_{suffix}_test").render_as_string(hide_password=False)
+    # Two checkouts testing at once need their own databases: NIE_TEST_DB_PREFIX=other.
+    prefix = os.environ.get("NIE_TEST_DB_PREFIX", "nie")
+    return base.set(database=f"{prefix}_{suffix}_test").render_as_string(hide_password=False)
 
 
 @pytest.fixture(scope="session")

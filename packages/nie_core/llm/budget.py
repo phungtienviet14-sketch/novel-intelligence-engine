@@ -6,6 +6,7 @@ role may only read the ledger tables.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Callable
 from decimal import Decimal
@@ -17,7 +18,14 @@ from nie_core.config import Settings
 from nie_core.db.models import LlmUsage
 from nie_core.llm.pricing import DRY_RUN_PREFIX, cost_usd, price_for
 from nie_core.llm.rights import check_egress
-from nie_core.llm.types import BudgetExceeded, LlmClient
+from nie_core.llm.types import (
+    BudgetExceeded,
+    LlmClient,
+    LlmFatalError,
+    LlmResult,
+    LlmTransientError,
+    LlmTruncated,
+)
 
 _RESERVE = text(
     "SELECT * FROM public.nie_budget_reserve(:project_id, :worst_case, :story_cap, :ceiling)"
@@ -27,6 +35,9 @@ _SETTLE = text(
     ":tokens_in, :tokens_out, :usd)"
 )
 _RELEASE = text("SELECT public.nie_budget_release(:reservation_id, :project_id)")
+
+# finish reasons where the provider gave up on its side: worth another attempt
+_INTERRUPTED = {"insufficient_system_resource", "aborted"}
 
 
 def effective_budget(own: Decimal | float | None, ceiling: float) -> float:
@@ -89,6 +100,33 @@ class BudgetedLlm:
         max_tokens: int = 4096,
         purpose: str = "",
     ) -> str:
+        """The model's whole answer. Each attempt is gated, held and recorded on its own."""
+        attempts = max(1, int(getattr(self._client, "max_attempts", 1)))
+        sleep: Callable[[float], None] = getattr(self._client, "retry_sleep", time.sleep)
+        attempt = 1
+        while True:
+            try:
+                return self._attempt(role, messages, temperature, max_tokens, purpose)
+            except LlmTransientError as exc:
+                if attempts == 1:
+                    raise
+                if attempt == attempts:
+                    raise LlmTransientError(
+                        f"Gọi API thất bại sau {attempts} lần ({exc.detail})",
+                        may_be_billed=exc.may_be_billed,
+                        detail=exc.detail,
+                    ) from None
+            sleep(min(2**attempt, 30))
+            attempt += 1
+
+    def _attempt(
+        self,
+        role: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        purpose: str,
+    ) -> str:
         if self._before_call is not None:
             self._before_call()
         model = self.model_for(role)
@@ -96,25 +134,55 @@ class BudgetedLlm:
         estimated_in = sum(len(m["content"]) for m in messages) // 2 + 8
         worst_case = cost_usd(estimated_in, max_tokens, price)
         reservation_id = self._reserve(worst_case)
-        gate: Callable[[], None] | None = None
-        if getattr(self._client, "external", False):
-            provider = str(getattr(self._client, "provider", "unknown"))
-
-            def gate() -> None:
+        try:
+            if getattr(self._client, "external", False):
+                provider = str(getattr(self._client, "provider", "unknown"))
                 check_egress(self._sf, self._project_id, provider, model)
+        except BaseException:
+            self._release(reservation_id)  # nothing was sent
+            raise
+
+        def settle(tokens_in: int, tokens_out: int, usd: float) -> None:
+            self._settle(reservation_id, role, model, purpose, tokens_in, tokens_out, usd)
 
         try:
-            result = self._client.complete(
-                model=model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                before_attempt=gate,
+            result: LlmResult = self._client.complete(
+                model=model, messages=messages, temperature=temperature, max_tokens=max_tokens
             )
-        except BaseException:
-            self._release(reservation_id)
+        except LlmFatalError:
+            self._release(reservation_id)  # refused: the provider bills nothing
             raise
-        usd = cost_usd(result.tokens_in, result.tokens_out, price)
+        except LlmTransientError as exc:
+            if exc.may_be_billed:
+                settle(estimated_in, max_tokens, worst_case)
+            else:
+                self._release(reservation_id)
+            raise
+        except BaseException:
+            settle(estimated_in, max_tokens, worst_case)  # the request may have left
+            raise
+        usd = (
+            worst_case
+            if result.usage_estimated
+            else cost_usd(result.tokens_in, result.tokens_out, price)
+        )
+        settle(result.tokens_in, result.tokens_out, usd)
+        if result.finish_reason in _INTERRUPTED:
+            raise LlmTransientError(result.finish_reason)
+        if result.finish_reason != "stop":
+            raise LlmTruncated(result.finish_reason, result.text)
+        return result.text
+
+    def _settle(
+        self,
+        reservation_id: uuid.UUID,
+        role: str,
+        model: str,
+        purpose: str,
+        tokens_in: int,
+        tokens_out: int,
+        usd: float,
+    ) -> None:
         with self._sf() as session:
             # One transaction: the hold turns into the real cost atomically.
             session.execute(
@@ -125,13 +193,12 @@ class BudgetedLlm:
                     "role": role,
                     "model": model,
                     "purpose": purpose[:40],
-                    "tokens_in": result.tokens_in,
-                    "tokens_out": result.tokens_out,
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
                     "usd": Decimal(str(usd)),
                 },
             )
             session.commit()
-        return result.text
 
     def _reserve(self, worst_case: float) -> uuid.UUID:
         """Hold ``worst_case`` USD, or raise BudgetExceeded.

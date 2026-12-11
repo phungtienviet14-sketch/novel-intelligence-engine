@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from nie_core.db.models import WritingProject
 from nie_core.llm.budget import BudgetedLlm
-from nie_core.llm.types import LlmFormatError
+from nie_core.llm.types import LlmFormatError, LlmTruncated
 from nie_core.logging import redact
 from nie_core.source.study import SourceStudy
 from nie_core.writing import store
@@ -202,6 +202,27 @@ class WritingEngine:
                 ]
         raise LlmFormatError(f"{purpose}: model không trả về JSON hợp lệ")
 
+    def _whole(
+        self,
+        *,
+        role: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        purpose: str,
+    ) -> str:
+        """Prose, or "" when the model stopped part way: every caller keeps what it had."""
+        try:
+            return self.llm.complete(
+                role=role,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                purpose=purpose,
+            )
+        except LlmTruncated:
+            return ""
+
     # -------------------------------------------------------------------- bible
     def ensure_bible(self) -> str:
         with self.sf() as session:
@@ -307,14 +328,14 @@ class WritingEngine:
     ) -> str:
         number = plan["number"]
         messages = scene_messages(bible, canon, plan, idx, so_far)
-        draft_a = self.llm.complete(
+        draft_a = self._whole(
             role="writer",
             messages=messages,
             temperature=0.95,
             max_tokens=SCENE_MAX_TOKENS,
             purpose="scene_a",
         ).strip()
-        draft_b = self.llm.complete(
+        draft_b = self._whole(
             role="writer",
             messages=messages,
             temperature=0.75,
@@ -362,7 +383,7 @@ class WritingEngine:
             picked = pair[winner]
 
         edited = _strip_delimiters(
-            self.llm.complete(
+            self._whole(
                 role="editor",
                 messages=edit_messages(picked),
                 temperature=0.4,
@@ -425,7 +446,7 @@ class WritingEngine:
 
     def _revise(self, bible: str, canon: store.Canon, body: str, issues: list[Issue]) -> str:
         text = _strip_delimiters(
-            self.llm.complete(
+            self._whole(
                 role="writer",
                 messages=revise_messages(
                     bible, canon.facts, body, [f"{i.code}: {i.detail}" for i in issues]

@@ -217,10 +217,7 @@ class MockLlm:
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
-        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult:
-        if before_attempt is not None:
-            before_attempt()
         self.calls.append((task_of(messages), model))
         text = self.responder(model, messages)
         prompt_chars = sum(len(m["content"]) for m in messages)

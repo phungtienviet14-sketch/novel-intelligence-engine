@@ -130,42 +130,36 @@ def test_fatal_status_codes_do_not_retry_or_leak(code, hint):
     assert KEY not in str(info.value)
 
 
-def test_rate_limit_is_retried_then_succeeds():
-    responses = [httpx.Response(429), httpx.Response(503), ok_response()]
-    result = make_client(lambda r: responses.pop(0)).complete(
-        model="m", messages=MESSAGES, temperature=0.1, max_tokens=5
-    )
-    assert result.text == "Xin chào"
-    assert responses == []
-
-
-def test_persistent_server_error_becomes_transient():
+@pytest.mark.parametrize("code,billed", [(429, False), (408, False), (500, True), (503, True)])
+def test_one_call_sends_one_request_and_says_whether_it_may_be_billed(code, billed):
     calls = []
 
     def handler(request):
         calls.append(1)
-        return httpx.Response(500, text=KEY)
+        return httpx.Response(code, text=KEY)
 
     with pytest.raises(LlmTransientError) as info:
-        make_client(handler, max_attempts=3).complete(
-            model="m", messages=MESSAGES, temperature=0.1, max_tokens=5
-        )
-    assert len(calls) == 3
+        make_client(handler).complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
+    assert len(calls) == 1
+    assert info.value.may_be_billed is billed
     assert KEY not in str(info.value)
 
 
-def test_network_error_and_malformed_body_are_transient():
+@pytest.mark.parametrize("failure,billed", [(httpx.ConnectError, False), (httpx.ReadTimeout, True)])
+def test_network_errors_say_whether_the_request_left(failure, billed):
     def boom(request):
-        raise httpx.ConnectError("no route")
+        raise failure("x")
 
-    with pytest.raises(LlmTransientError):
-        make_client(boom, max_attempts=2).complete(
-            model="m", messages=MESSAGES, temperature=0.1, max_tokens=5
-        )
-    with pytest.raises(LlmTransientError):
-        make_client(lambda r: httpx.Response(200, json={"oops": 1}), max_attempts=2).complete(
-            model="m", messages=MESSAGES, temperature=0.1, max_tokens=5
-        )
+    with pytest.raises(LlmTransientError) as info:
+        make_client(boom).complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
+    assert info.value.may_be_billed is billed
+
+
+def test_a_malformed_success_may_be_billed():
+    client = make_client(lambda r: httpx.Response(200, json={"oops": 1}))
+    with pytest.raises(LlmTransientError) as info:
+        client.complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
+    assert info.value.may_be_billed
 
 
 # ---- mock ---------------------------------------------------------------------------

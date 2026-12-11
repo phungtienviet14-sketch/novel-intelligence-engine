@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -12,7 +11,16 @@ class LlmError(Exception):
 
 
 class LlmTransientError(LlmError):
-    """Retryable: network, timeout, rate limit, 5xx."""
+    """Retryable: network, timeout, rate limit, 5xx.
+
+    ``may_be_billed`` is true when the request may have reached the model: the provider can
+    charge for it although no answer came back.
+    """
+
+    def __init__(self, message: str, *, may_be_billed: bool = False, detail: str = "") -> None:
+        super().__init__(message)
+        self.may_be_billed = may_be_billed
+        self.detail = detail or message
 
 
 class LlmFatalError(LlmError):
@@ -21,6 +29,16 @@ class LlmFatalError(LlmError):
 
 class LlmFormatError(LlmError):
     """The model answered, but not in the shape the pipeline needs."""
+
+
+class LlmTruncated(LlmFormatError):
+    """The model stopped before finishing (length limit, content filter). ``text`` is the
+    unfinished answer: it was paid for but is never returned as a result."""
+
+    def __init__(self, finish_reason: str, text: str) -> None:
+        super().__init__(f"model dừng giữa chừng ({finish_reason})")
+        self.finish_reason = finish_reason
+        self.text = text
 
 
 class BudgetExceeded(LlmError):
@@ -45,9 +63,14 @@ class LlmResult:
     tokens_in: int
     tokens_out: int
     model: str
+    finish_reason: str = "stop"
+    usage_estimated: bool = False  # the provider reported no usage: the counts are guesses
 
 
 class LlmClient(Protocol):
+    """One attempt per call. Retries, rights and money belong to ``BudgetedLlm``, which reads
+    the optional attributes ``external``, ``provider``, ``max_attempts`` and ``retry_sleep``."""
+
     def complete(
         self,
         *,
@@ -55,5 +78,4 @@ class LlmClient(Protocol):
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
-        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult: ...

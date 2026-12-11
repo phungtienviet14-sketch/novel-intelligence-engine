@@ -79,6 +79,7 @@ def settings(test_database_url, tmp_path):
 def continuation(engine, settings, path: Path, title: str = "Viết tiếp", **kw):
     with make_session_factory(engine)() as session:
         revision_id, _ = import_epub(session, settings, path)
+        kw.setdefault("dry_run", settings.llm_provider == "mock")
         return create_continuation(session, revision_id, title, **kw)
 
 
@@ -324,3 +325,39 @@ def test_cli_imports_and_queues(engine, settings, tmp_path, monkeypatch, capsys)
     bad = tmp_path / "hỏng.epub"
     bad.write_text("x", encoding="utf-8")
     assert cli.main([str(bad)]) == 1
+
+
+def two_volume_book(path: Path, restart: bool) -> Path:
+    docs = []
+    for vol in (1, 2):
+        for n in range(1, 4):
+            shown = n if restart else (vol - 1) * 3 + n
+            docs.append(
+                (f"<p>Quyển {vol}</p>" if n == 1 else "")
+                + f"<h2>Chương {shown}: Hồi {vol}.{n}</h2><p>Nội dung quyển {vol} chương {n}.</p>"
+                f"<p>Đoạn kết {vol}.{n}.</p>"
+            )
+    return make_epub(path, docs)
+
+
+def test_volumes_restarting_at_one_keep_every_chapter(tmp_path, engine, settings):
+    path = two_volume_book(tmp_path / "v.epub", restart=True)
+    _, chapters_read = read_epub(path)
+    assert [c.number for c in chapters_read] == [1, 2, 3, 4, 5, 6]
+    assert [c.source_number for c in chapters_read] == [1, 2, 3, 1, 2, 3]
+    assert [c.volume_index for c in chapters_read] == [1, 1, 1, 2, 2, 2]
+    project = continuation(engine, settings, path)
+    assert project.first_chapter == 7
+    with make_session_factory(engine)() as s:
+        rows = s.execute(
+            select(SourceChapter.number, SourceChapter.source_number, SourceChapter.body)
+            .where(SourceChapter.revision_id == project.source_revision_id)
+            .order_by(SourceChapter.number)
+        ).all()
+    assert len(rows) == 6 and "quyển 2 chương 1" in rows[3].body
+
+
+def test_continuous_numbering_across_volumes_is_left_alone(tmp_path):
+    _, chapters_read = read_epub(two_volume_book(tmp_path / "c.epub", restart=False))
+    assert [c.number for c in chapters_read] == [1, 2, 3, 4, 5, 6]
+    assert all(c.source_number is None for c in chapters_read)

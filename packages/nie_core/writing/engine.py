@@ -1,7 +1,8 @@
 """Autonomous writing engine: bible -> plan -> scenes -> automatic gates -> atomic commit.
 
-No human review step exists. When revision attempts run out, the best version is accepted
-and flagged in ``chapters.flags_json`` and in the decision log.
+A chapter that still has blocking issues after the revision attempts (or whose judge never
+answered) is never committed: it is *held* (``ChapterHeld``) and the owner decides to accept
+it, rewrite it, or cancel. Nothing unreviewed enters the canon.
 """
 
 from __future__ import annotations
@@ -46,6 +47,19 @@ MAX_REVISIONS = 2
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
 REVISE_MAX_TOKENS = 12000
+
+
+class ChapterHeld(Exception):  # noqa: N818
+    """The chapter failed review: not committed, kept for the owner's decision."""
+
+    def __init__(self, number: int, payload: dict[str, Any]) -> None:
+        super().__init__(f"Chương {number} không qua kiểm duyệt và đang được giữ lại.")
+        self.number = number
+        self.payload = payload
+
+
+JUDGE_FAILED = "judge_failed"
+JUDGE_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,7 +155,9 @@ class WritingEngine:
         rng: random.Random | None = None,
         plan_batch: int = 5,
         read_workers: int = 2,
+        lease: tuple[uuid.UUID, int] | None = None,
     ) -> None:
+        self.lease = lease
         self.read_workers = read_workers
         self.sf = session_factory
         self.llm = llm
@@ -377,19 +393,25 @@ class WritingEngine:
             body, scenes=scenes, expected_scenes=len(plan["scenes"]), cfg=self.gates
         )
         check: dict[str, Any] = {}
-        try:
-            check = self._json(
-                role="judge",
-                messages=check_messages(canon.facts, body, canon.threads),
-                temperature=0.1,
-                max_tokens=2500,
-                purpose="chapter_check",
-            )
-        except LlmFormatError:
-            self.log(
-                "format_fallback",
-                "Bước kiểm tra mâu thuẫn trả lời sai định dạng; bỏ qua lượt này.",
-                plan["number"],
+        for attempt in range(JUDGE_ATTEMPTS):
+            try:
+                check = self._json(
+                    role="judge",
+                    messages=check_messages(canon.facts, body, canon.threads),
+                    temperature=0.1,
+                    max_tokens=2500,
+                    purpose="chapter_check",
+                )
+                break
+            except LlmFormatError:
+                self.log(
+                    "judge_retry",
+                    f"Giám khảo trả lời sai định dạng (lần {attempt + 1}/{JUDGE_ATTEMPTS}).",
+                    plan["number"],
+                )
+        else:
+            issues.append(
+                Issue(JUDGE_FAILED, "Giám khảo không trả lời được; chưa thể kiểm duyệt.", True)
             )
         for item in check.get("contradictions") or []:
             if not isinstance(item, dict):
@@ -436,7 +458,10 @@ class WritingEngine:
                 best = _Best(score, body, issues, check)
             if not any(i.blocking for i in issues) or attempt == MAX_REVISIONS:
                 break
-            revised = self._revise(bible, canon, body, [i for i in issues if i.blocking])
+            fixable = [i for i in issues if i.blocking and i.code != JUDGE_FAILED]
+            if not fixable:
+                break  # only the judge is missing: rewriting the text would not help
+            revised = self._revise(bible, canon, body, fixable)
             self.log(
                 "revision",
                 f"Vòng sửa {attempt + 1}: " + "; ".join(f"{i.code}" for i in issues if i.blocking),
@@ -483,26 +508,25 @@ class WritingEngine:
             "metrics": metrics(best.body),
         }
         summary = str(best.check.get("summary") or best.body[:400]).strip()
-        with self.sf() as session:
-            created = store.commit_chapter(
-                session,
-                project_id=self.project_id,
-                number=number,
-                title=plan["title"],
-                body=best.body,
-                summary=summary,
-                facts=best.check.get("new_facts"),
-                threads_opened=best.check.get("threads_opened"),
-                threads_closed=resolve_closed_threads(
-                    best.check.get("threads_closed"), canon.threads
-                ),
-                flags=flags,
-            )
+        committed = dict(
+            title=plan["title"],
+            body=best.body,
+            summary=summary,
+            facts=best.check.get("new_facts"),
+            threads_opened=best.check.get("threads_opened"),
+            threads_closed=resolve_closed_threads(best.check.get("threads_closed"), canon.threads),
+            flags=flags,
+        )
         if flagged:
             self.log(
-                "accepted_with_flags",
-                "Hết lượt sửa, nhận bản tốt nhất: "
+                "chapter_held",
+                "Giữ lại, không đưa vào canon: "
                 + "; ".join(i.code for i in best.issues if i.blocking),
                 number,
+            )
+            raise ChapterHeld(number, committed)
+        with self.sf() as session:
+            created = store.commit_chapter(
+                session, project_id=self.project_id, number=number, lease=self.lease, **committed
             )
         return ChapterResult(number, len(words(best.body)), created, flags)

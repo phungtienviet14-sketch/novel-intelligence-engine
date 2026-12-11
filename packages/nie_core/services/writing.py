@@ -28,6 +28,7 @@ from nie_core.schemas.writing import (
     ChapterItem,
     ChapterOut,
     DecisionOut,
+    HeldChapterOut,
     ProjectOut,
     RunOut,
     UsageOut,
@@ -35,8 +36,13 @@ from nie_core.schemas.writing import (
     WritingProjectCreate,
 )
 from nie_core.services.projects import slugify
+from nie_core.writing import store
 
-_ACTIVE = (RunStatus.QUEUED.value, RunStatus.RUNNING.value)
+_ACTIVE = (
+    RunStatus.QUEUED.value,
+    RunStatus.RUNNING.value,
+    RunStatus.WAITING_FOR_INPUT.value,
+)
 MAX_CHAPTERS_PER_RUN = 500
 
 
@@ -67,10 +73,23 @@ def _latest_run(session: Session, project_id: uuid.UUID) -> WritingRun | None:
     )
 
 
+def _held_out(run: WritingRun) -> HeldChapterOut | None:
+    held = run.held_chapter_json
+    if not held:
+        return None
+    return HeldChapterOut(
+        number=held["number"],
+        title=held.get("title", ""),
+        body=held.get("body", ""),
+        issues=list((held.get("flags") or {}).get("issues") or []),
+    )
+
+
 def _run_out(run: WritingRun | None) -> RunOut | None:
     if run is None:
         return None
     return RunOut(
+        held_chapter=_held_out(run),
         id=run.id,
         status=run.status,
         target_chapters=run.target_chapters,
@@ -148,6 +167,7 @@ def create_project(session: Session, settings: Settings, data: WritingProjectCre
         title=data.title.strip(),
         brief_json=brief,
         budget_usd=own,
+        is_dry_run=settings.llm_provider == "mock",
     )
     session.add(project)
     session.commit()
@@ -201,9 +221,10 @@ def cancel_run(
     )
     if run is None:
         raise NotFoundError("Không có lượt chạy nào đang hoạt động.")
-    if run.status == RunStatus.QUEUED.value:
+    if run.status in (RunStatus.QUEUED.value, RunStatus.WAITING_FOR_INPUT.value):
         run.status = RunStatus.CANCELLED.value
         run.finished_at = func.now()
+        project.status = WritingStatus.IDLE.value
     else:
         run.cancel_requested = True
         abandoned = stale_seconds is not None and bool(
@@ -316,3 +337,67 @@ def usage(session: Session, project_id: uuid.UUID, ceiling: float) -> UsageOut:
 def bible(session: Session, project_id: uuid.UUID) -> BibleOut:
     project = get_project(session, project_id)
     return BibleOut(bible_md=project.bible_md, premise=project.chosen_premise_json)
+
+
+def resolve_held(session: Session, project_id: uuid.UUID, action: str) -> RunOut:
+    """Owner decision on the chapter that failed review.
+
+    ``accept`` commits it as it is (flagged); ``rewrite`` discards it and its scene drafts so
+    the chapter is written again. Either way the run is queued to continue.
+    """
+    get_project(session, project_id)
+    run = session.scalar(
+        select(WritingRun).where(
+            WritingRun.project_id == project_id,
+            WritingRun.status == RunStatus.WAITING_FOR_INPUT.value,
+        )
+    )
+    if run is None or not run.held_chapter_json:
+        raise NotFoundError("Không có chương nào đang chờ quyết định.")
+    held = dict(run.held_chapter_json)
+    number = int(held["number"])
+    if action == "accept":
+        flags = dict(held["flags"])
+        flags["accepted_with_flags"] = True
+        flags["accepted_by_owner"] = True
+        store.commit_chapter(
+            session,
+            project_id=project_id,
+            number=number,
+            title=held["title"],
+            body=held["body"],
+            summary=held["summary"],
+            facts=held.get("facts"),
+            threads_opened=held.get("threads_opened"),
+            threads_closed=held.get("threads_closed"),
+            flags=flags,
+        )
+    else:
+        store.clear_drafts(session, project_id, number)
+    store.add_decision(session, project_id, "held_resolved", f"Chủ truyện chọn: {action}", number)
+    run.held_chapter_json = None
+    run.status = RunStatus.QUEUED.value
+    run.worker_id = None
+    session.commit()
+    session.refresh(run)
+    out = _run_out(run)
+    assert out is not None
+    return out
+
+
+def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None:
+    """Take the latest chapter out of the canon so it can be written again."""
+    get_project(session, project_id)
+    active = session.scalar(
+        select(func.count()).where(
+            WritingRun.project_id == project_id, WritingRun.status.in_(_ACTIVE)
+        )
+    )
+    if active:
+        raise ConflictError("Đang có lượt chạy chưa kết thúc: dừng nó trước khi loại chương.")
+    last = session.scalar(select(func.max(Chapter.number)).where(Chapter.project_id == project_id))
+    if last is None or number != last:
+        raise ConflictError("Chỉ loại được chương cuối cùng đã viết.")
+    store.reject_chapter(session, project_id, number)
+    store.add_decision(session, project_id, "chapter_rejected", "Chủ truyện loại chương.", number)
+    session.commit()

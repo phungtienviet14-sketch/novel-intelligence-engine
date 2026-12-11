@@ -56,6 +56,9 @@ class WritingProject(Base):
         ForeignKey("source_revisions.id", ondelete="RESTRICT")
     )
     first_chapter: Mapped[int] = mapped_column(Integer, server_default="1")
+    # UNVERIFIED_SOURCE content may never leave the machine; OWN_WORK needs an explicit grant.
+    data_class: Mapped[str] = mapped_column(String(24), server_default="OWN_WORK")
+    is_dry_run: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -184,7 +187,7 @@ class WritingRun(Base):
             "uq_writing_runs_active_per_project",
             "project_id",
             unique=True,
-            postgresql_where=text("status IN ('queued', 'running')"),
+            postgresql_where=text("status IN ('queued', 'running', 'waiting_for_input')"),
         ),
     )
 
@@ -200,6 +203,78 @@ class WritingRun(Base):
     error: Mapped[str | None] = mapped_column(Text)
     worker_id: Mapped[str | None] = mapped_column(String(120))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Bumped on every claim: a worker holding an older epoch must not write any more.
+    lease_epoch: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    # A chapter that failed review and is held for the owner instead of entering canon.
+    held_chapter_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RightsGrant(Base):
+    """Append-only permission to process a project's content. Only ``revoked_at`` is written later."""
+
+    __tablename__ = "rights_grants"
+    __table_args__ = (
+        CheckConstraint(
+            "basis IN ('OWN_WORK','LICENSE','PUBLIC_DOMAIN','WRITTEN_PERMISSION',"
+            "'RESEARCH_EXCEPTION')",
+            name="basis_valid",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), index=True
+    )
+    basis: Mapped[str] = mapped_column(String(24))
+    permitted_ops: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    allowed_providers: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    attestation_text: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(String(120))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EgressEvent(Base):
+    """Every decision to send (or refuse to send) content to an external provider."""
+
+    __tablename__ = "egress_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), index=True
+    )
+    provider: Mapped[str] = mapped_column(String(40))
+    model: Mapped[str] = mapped_column(String(80))
+    decision: Mapped[str] = mapped_column(String(8))
+    reason: Mapped[str] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BudgetReservation(Base):
+    """Worst-case cost held before a call; settled to the real cost after it."""
+
+    __tablename__ = "budget_reservations"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), index=True
+    )
+    reserved_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BudgetAccount(Base):
+    """Single-row account serialising reservations (the row lock is the mutex)."""
+
+    __tablename__ = "budget_account"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    reserved_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), server_default="0")

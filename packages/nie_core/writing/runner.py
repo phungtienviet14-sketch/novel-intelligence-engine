@@ -22,6 +22,7 @@ from nie_core.llm.budget import BudgetedLlm, effective_budget
 from nie_core.llm.factory import make_client
 from nie_core.llm.types import (
     BudgetExceeded,
+    LeaseLost,
     LlmClient,
     LlmFatalError,
     RunCancelled,
@@ -29,7 +30,7 @@ from nie_core.llm.types import (
 )
 from nie_core.logging import redact
 from nie_core.writing import store
-from nie_core.writing.engine import WritingEngine
+from nie_core.writing.engine import ChapterHeld, WritingEngine
 
 logger = logging.getLogger("nie_runner")
 
@@ -40,6 +41,14 @@ MAX_CHAPTER_ATTEMPTS = len(RETRY_BACKOFF_SECONDS) + 1
 def claim_run(
     session_factory: sessionmaker[Session], worker_id: str, stale_seconds: float
 ) -> uuid.UUID | None:
+    claimed = claim_lease(session_factory, worker_id, stale_seconds)
+    return None if claimed is None else claimed[0]
+
+
+def claim_lease(
+    session_factory: sessionmaker[Session], worker_id: str, stale_seconds: float
+) -> tuple[uuid.UUID, int] | None:
+    """Claim a run and return it with its new lease epoch (bumped on every claim)."""
     with session_factory() as session:
         stale_before = func.now() - timedelta(seconds=stale_seconds)
         run = session.scalar(
@@ -62,29 +71,38 @@ def claim_run(
         run.status = RunStatus.RUNNING.value
         run.worker_id = worker_id
         run.heartbeat_at = func.now()
+        run.lease_epoch = run.lease_epoch + 1
         if run.started_at is None:
             run.started_at = func.now()
-        run_id = run.id
+        run_id, epoch = run.id, run.lease_epoch
         session.commit()
-        return run_id
+        return run_id, epoch
 
 
 def _heartbeat_hook(
     session_factory: sessionmaker[Session],
     run_id: uuid.UUID,
+    epoch: int,
     stop_event: threading.Event | None = None,
 ) -> Callable[[], None]:
-    """Runs before every LLM call: refreshes the heartbeat and honours cancel / shutdown."""
+    """Runs before every LLM call: refreshes the heartbeat and honours cancel / shutdown.
+
+    Only touches the run while this worker still holds the lease; otherwise raises LeaseLost
+    (it must not keep alive a run that another worker now owns).
+    """
 
     def hook() -> None:
         with session_factory() as session:
-            cancel = session.execute(
+            row = session.execute(
                 update(WritingRun)
-                .where(WritingRun.id == run_id)
+                .where(WritingRun.id == run_id, WritingRun.lease_epoch == epoch)
                 .values(heartbeat_at=func.now())
                 .returning(WritingRun.cancel_requested)
-            ).scalar_one_or_none()
+            ).one_or_none()
             session.commit()
+        if row is None:
+            raise LeaseLost()
+        cancel = row[0]
         if cancel:
             raise RunCancelled()
         if stop_event is not None and stop_event.is_set():
@@ -99,10 +117,11 @@ def _finish(
     status: RunStatus,
     project_status: WritingStatus,
     error: str | None = None,
+    epoch: int | None = None,
 ) -> None:
     with session_factory() as session:
         run = session.get(WritingRun, run_id)
-        if run is None:
+        if run is None or (epoch is not None and run.lease_epoch != epoch):
             return
         run.status = status.value
         run.error = redact(error)[:2000] if error else None
@@ -114,12 +133,37 @@ def _finish(
         session.commit()
 
 
-def _release(session_factory: sessionmaker[Session], run_id: uuid.UUID) -> None:
+def _hold(
+    session_factory: sessionmaker[Session],
+    run_id: uuid.UUID,
+    held: ChapterHeld,
+    epoch: int | None = None,
+) -> None:
+    """Park the run until the owner decides what to do with the failed chapter."""
+    with session_factory() as session:
+        run = session.get(WritingRun, run_id)
+        if run is None or (epoch is not None and run.lease_epoch != epoch):
+            return
+        run.status = RunStatus.WAITING_FOR_INPUT.value
+        run.held_chapter_json = {"number": held.number, **held.payload}
+        run.heartbeat_at = func.now()
+        project = session.get(WritingProject, run.project_id)
+        if project is not None:
+            project.status = WritingStatus.IDLE.value
+        session.commit()
+
+
+def _release(
+    session_factory: sessionmaker[Session], run_id: uuid.UUID, epoch: int | None = None
+) -> None:
     """Graceful shutdown: put the run back in the queue so another worker resumes it."""
     with session_factory() as session:
+        conditions = [WritingRun.id == run_id]
+        if epoch is not None:
+            conditions.append(WritingRun.lease_epoch == epoch)
         session.execute(
             update(WritingRun)
-            .where(WritingRun.id == run_id)
+            .where(*conditions)
             .values(status=RunStatus.QUEUED.value, worker_id=None)
         )
         session.commit()
@@ -133,6 +177,7 @@ def execute_run(
     client: LlmClient | None = None,
     stop_event: threading.Event | None = None,
     sleep: Callable[[float], None] | None = None,
+    epoch: int | None = None,
 ) -> None:
     stop_event = stop_event or threading.Event()
     wake = stop_event
@@ -151,14 +196,34 @@ def execute_run(
         project = session.get(WritingProject, run.project_id)
         if project is None:
             return
+        if epoch is None:
+            epoch = run.lease_epoch
+        mock_provider = settings.llm_provider == "mock"
+        if mock_provider != project.is_dry_run:
+            mismatch = (
+                "Truyện thật không được chạy với NIE_LLM_PROVIDER=mock: văn bản giả sẽ vào canon."
+                if mock_provider
+                else "Truyện chạy thử (dry run) không được chạy với nhà cung cấp thật."
+            )
+        else:
+            mismatch = ""
         project_id, target = project.id, run.target_chapters
         first_chapter = project.first_chapter
         budget = effective_budget(project.budget_usd, settings.llm_budget_usd)
         project.status = WritingStatus.ACTIVE.value
         session.commit()
 
+    held_epoch: int = epoch
+    if mismatch:
+        _finish(
+            session_factory, run_id, RunStatus.FAILED, WritingStatus.FAILED, mismatch, held_epoch
+        )
+        return
+
     def fail(message: str) -> None:
-        _finish(session_factory, run_id, RunStatus.FAILED, WritingStatus.FAILED, message)
+        _finish(
+            session_factory, run_id, RunStatus.FAILED, WritingStatus.FAILED, message, held_epoch
+        )
 
     try:
         llm_client = client or make_client(settings)
@@ -172,10 +237,14 @@ def execute_run(
         settings,
         project_id,
         budget_usd=budget,
-        before_call=_heartbeat_hook(session_factory, run_id, stop_event),
+        before_call=_heartbeat_hook(session_factory, run_id, held_epoch, stop_event),
     )
     engine = WritingEngine(
-        session_factory, llm, project_id, read_workers=settings.max_llm_concurrency
+        session_factory,
+        llm,
+        project_id,
+        read_workers=settings.max_llm_concurrency,
+        lease=(run_id, held_epoch),
     )
     if llm.model_for("judge") == llm.model_for("writer"):
         engine.log("judge_same_model", "Giám khảo dùng cùng model với người viết.")
@@ -184,7 +253,7 @@ def execute_run(
         attempts = 0
         while True:
             if stop_event.is_set():
-                _release(session_factory, run_id)
+                _release(session_factory, run_id, held_epoch)
                 return
             with session_factory() as session:
                 if store.get_chapter(session, project_id, number) is not None:
@@ -200,13 +269,29 @@ def execute_run(
                     RunStatus.BUDGET_EXHAUSTED,
                     WritingStatus.BUDGET_EXHAUSTED,
                     str(exc),
+                    held_epoch,
                 )
                 return
+            except ChapterHeld as held:
+                _hold(session_factory, run_id, held, held_epoch)
+                return
             except RunCancelled:
-                _finish(session_factory, run_id, RunStatus.CANCELLED, WritingStatus.IDLE)
+                _finish(
+                    session_factory,
+                    run_id,
+                    RunStatus.CANCELLED,
+                    WritingStatus.IDLE,
+                    None,
+                    held_epoch,
+                )
+                return
+            except LeaseLost:
+                logger.warning("lease lost; leaving the run to its new owner")
                 return
             except RunInterrupted:
-                _release(session_factory, run_id)  # scene drafts are kept; another start resumes
+                _release(
+                    session_factory, run_id, held_epoch
+                )  # scene drafts are kept; another start resumes
                 return
             except LlmFatalError as exc:
                 engine.log("run_error", f"Lỗi không thể thử lại: {exc}", number)
@@ -224,4 +309,4 @@ def execute_run(
                     return
                 pause(RETRY_BACKOFF_SECONDS[attempts - 1])
 
-    _finish(session_factory, run_id, RunStatus.SUCCEEDED, WritingStatus.IDLE)
+    _finish(session_factory, run_id, RunStatus.SUCCEEDED, WritingStatus.IDLE, None, held_epoch)

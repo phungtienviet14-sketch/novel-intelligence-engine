@@ -77,6 +77,8 @@ def import_epub(
                 "revision_id": revision.id,
                 "number": c.number,
                 "volume": c.volume,
+                "volume_index": c.volume_index,
+                "source_number": c.source_number,
                 "title": c.title,
                 "body": c.body,
                 "word_count": len(words(c.body)),
@@ -99,6 +101,7 @@ def create_continuation(
     *,
     idea: str | None = None,
     read_budget_usd: float | None = None,
+    dry_run: bool = False,
 ) -> WritingProject:
     """A Writing Project that starts after the last chapter of the book. Reused by title."""
     last = session.scalar(
@@ -124,6 +127,8 @@ def create_continuation(
         brief_json=brief,
         source_revision_id=revision_id,
         first_chapter=int(last) + 1,
+        data_class="UNVERIFIED_SOURCE",
+        is_dry_run=dry_run,
     )
     session.add(project)
     session.commit()

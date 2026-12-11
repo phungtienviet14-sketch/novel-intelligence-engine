@@ -172,7 +172,7 @@ def test_touch_runs_refreshes_only_this_workers_runs(engine):
 
 
 def test_worker_survives_a_failing_claim(engine, settings, monkeypatch):
-    real = worker_main.claim_run
+    real = worker_main.claim_lease
     calls = {"n": 0}
 
     def flaky_claim(*args, **kwargs):
@@ -181,7 +181,7 @@ def test_worker_survives_a_failing_claim(engine, settings, monkeypatch):
             raise RuntimeError("database is restarting")
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(worker_main, "claim_run", flaky_claim)
+    monkeypatch.setattr(worker_main, "claim_lease", flaky_claim)
     pid = make_project(engine)
     run_id = queue(engine, pid, 1)
     fast = settings.model_copy(update={"worker_poll_seconds": 0.01})

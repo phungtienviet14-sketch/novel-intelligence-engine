@@ -10,9 +10,13 @@ Vietnamese user guide with screenshots: [`docs/HUONG_DAN_SU_DUNG.md`](docs/HUONG
 
 1. Put your DeepSeek key in `.env` as `NIE_LLM_API_KEY=` (never in chat or Git). Hard budget: `NIE_LLM_BUDGET_USD` (default 5).
 2. `docker compose up -d --build`
-3. Open <http://127.0.0.1:8000/reader>, create a story, enter a chapter number, press run.
+3. Open <http://127.0.0.1:8000/reader>, create a story and note its id.
+4. Record your right to send that story to the provider (default is deny, nothing leaves the machine without it):
+   `python -m nie_core.rights_cli grant <story-id> --provider api.deepseek.com --basis OWN_WORK --attest "I am the author of this story"`.
+   A continuation of an imported book cannot claim `OWN_WORK`; use `LICENSE`, `PUBLIC_DOMAIN`, `WRITTEN_PERMISSION` or `RESEARCH_EXCEPTION`. Withdraw it with `... rights_cli revoke <story-id>`.
+5. Enter a chapter number and press run.
 
-No step waits for a person: code gates and a judge model check each chapter, and a chapter that still fails after 2 rewrites is kept and flagged. Details: `docs/operations/WRITING_RUNBOOK.md`, `docs/adr/ADR-012-automatic-gates-and-budget.md`. Use `NIE_LLM_PROVIDER=mock` for a free dry run. Analysis of existing novels (ingestion, extraction) is postponed.
+Code gates and a judge model check each chapter. A chapter that still fails after 2 rewrites (or whose judge never answers) is **not** added to the story: the run waits for your decision (`POST /writing/projects/{id}/runs/held` with `accept` or `rewrite`, or cancel). The latest chapter can be removed again with `DELETE /writing/projects/{id}/chapters/{n}`; its facts and threads are rolled back. Details: `docs/operations/WRITING_RUNBOOK.md`, `docs/adr/ADR-012-automatic-gates-and-budget.md`. Use `NIE_LLM_PROVIDER=mock` for a free dry run. Analysis of existing novels (ingestion, extraction) is postponed.
 
 Prompt context stays bounded: only the last 25 chapter summaries, 120 facts and open threads are sent, so very long novels lose detail from old chapters until summary roll-ups are added.
 

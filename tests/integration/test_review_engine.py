@@ -21,7 +21,12 @@ from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.mock import MockLlm, default_responder, make_prose, task_of
 from nie_core.llm.types import LlmFormatError
 from nie_core.writing import store
-from nie_core.writing.engine import REVISE_MAX_TOKENS, SCENE_MAX_TOKENS, WritingEngine
+from nie_core.writing.engine import (
+    REVISE_MAX_TOKENS,
+    SCENE_MAX_TOKENS,
+    ChapterHeld,
+    WritingEngine,
+)
 from nie_core.writing.text import words
 from tests.integration.test_writing_engine import (
     Env,
@@ -121,18 +126,22 @@ def test_unusable_rewrite_is_discarded(engine, settings, rewrite):
         return rewrite if task_of(messages) == "revise" else bad_check(model, messages)
 
     env = build(engine, settings, responder=responder)
-    result = env.engine.write_chapter(1)
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
     assert env.mock.tasks("revise") == 1
-    assert result.flags["evaluations"] == 1 and result.flags["accepted_with_flags"]
+    assert held.value.payload["flags"]["evaluations"] == 1
+    assert rewrite not in held.value.payload["body"]
     with env.sf() as s:
-        assert rewrite not in s.scalar(select(Chapter.body))
+        assert s.scalar(select(Chapter.body)) is None
 
 
 def test_short_scenes_are_rewritten_then_flagged(engine, settings):
     env = build(engine, settings, responder=on_task("scene", make_prose(random.Random(1), 80)))
-    result = env.engine.write_chapter(1)
-    assert result.flags["accepted_with_flags"] and result.flags["evaluations"] == 3
-    assert "too_short" in {i["code"] for i in result.flags["issues"]}
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
+    flags = held.value.payload["flags"]
+    assert flags["evaluations"] == 3
+    assert "too_short" in {i["code"] for i in flags["issues"]}
 
 
 def test_token_ceilings_leave_room_for_long_vietnamese_text(engine, settings):

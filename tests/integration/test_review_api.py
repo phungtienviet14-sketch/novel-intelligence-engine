@@ -98,11 +98,22 @@ def test_flagged_chapter_is_reported(client, engine, test_database_url):
         client=MockLlm(counting_check(bad_checks=99)),
         sleep=lambda _s: None,
     )
-    assert client.get(f"{BASE}/projects/{pid}").json()["flagged_chapters"] == 1
+    overview = client.get(f"{BASE}/projects/{pid}").json()
+    assert overview["flagged_chapters"] == 0 and overview["chapters_written"] == 0
+    assert overview["run"]["status"] == "waiting_for_input"
+    assert "contradiction" in {i["code"] for i in overview["run"]["held_chapter"]["issues"]}
+    assert client.post(f"{BASE}/projects/{pid}/runs", json={"chapters": 1}).status_code == 409
+    # The owner accepts it: only now does it enter the canon, flagged.
+    assert (
+        client.post(f"{BASE}/projects/{pid}/runs/held", json={"action": "accept"}).status_code
+        == 200
+    )
     item = client.get(f"{BASE}/projects/{pid}/chapters").json()[0]
     assert item["accepted_with_flags"] and item["issue_count"] >= 1
-    chapter = client.get(f"{BASE}/projects/{pid}/chapters/1").json()
-    assert "contradiction" in {i["code"] for i in chapter["issues"]}
+    # ... and can still be thrown out again, which removes its canon.
+    assert client.post(f"{BASE}/projects/{pid}/runs/cancel").status_code == 200
+    assert client.delete(f"{BASE}/projects/{pid}/chapters/1").status_code == 204
+    assert client.get(f"{BASE}/projects/{pid}/chapters").json() == []
 
 
 def test_cancel_of_an_abandoned_run_frees_the_project(client, engine):

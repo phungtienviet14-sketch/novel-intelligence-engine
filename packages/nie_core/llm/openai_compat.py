@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from urllib.parse import urlparse
 
 import httpx
 
@@ -25,6 +26,8 @@ _FATAL_HINT = {
 
 
 class OpenAICompatClient:
+    external = True  # sends content off the machine: subject to the rights gate
+
     def __init__(
         self,
         base_url: str,
@@ -37,6 +40,7 @@ class OpenAICompatClient:
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._url = base_url.rstrip("/") + "/chat/completions"
+        self.provider = urlparse(base_url).hostname or "unknown"
         self._key = api_key
         self._thinking = thinking
         self._max_attempts = max(1, max_attempts)
@@ -50,6 +54,7 @@ class OpenAICompatClient:
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
+        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult:
         body: dict[str, object] = {
             "model": model,
@@ -64,6 +69,8 @@ class OpenAICompatClient:
         last = "không rõ"
         for attempt in range(self._max_attempts):
             response: httpx.Response | None = None
+            if before_attempt is not None:
+                before_attempt()  # raises when rights were revoked or budget changed
             try:
                 response = self._http.post(self._url, json=body, headers=headers)
             except httpx.HTTPError as exc:

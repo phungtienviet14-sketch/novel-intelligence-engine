@@ -23,7 +23,9 @@ from nie_core.db.models import (
     SceneDraft,
     SourceChapter,
     WritingProject,
+    WritingRun,
 )
+from nie_core.llm.types import LeaseLost
 from nie_core.writing.text import words
 
 SOURCE_TAIL_CHARS = 2500
@@ -233,7 +235,7 @@ def add_decision(
     )
 
 
-def _clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
+def clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
     session.execute(
         delete(SceneDraft).where(
             SceneDraft.project_id == project_id, SceneDraft.chapter_number == number
@@ -253,6 +255,7 @@ def commit_chapter(
     threads_opened: Any,
     threads_closed: Any,
     flags: dict[str, Any],
+    lease: tuple[uuid.UUID, int] | None = None,
 ) -> bool:
     """Atomically store the chapter, its canon deltas and clear its drafts.
 
@@ -260,6 +263,14 @@ def commit_chapter(
     Any failure rolls the whole commit back.
     """
     try:
+        if lease is not None:
+            # Lock the run row: a worker whose lease was taken over can no longer commit.
+            current = session.execute(
+                select(WritingRun.lease_epoch).where(WritingRun.id == lease[0]).with_for_update()
+            ).scalar_one_or_none()
+            if current != lease[1]:
+                session.rollback()
+                raise LeaseLost()
         inserted = session.execute(
             pg_insert(Chapter)
             .values(
@@ -313,9 +324,36 @@ def commit_chapter(
                 .where(CanonThread.id.in_(to_close))
                 .values(closed_chapter=number)
             )
-        _clear_drafts(session, project_id, number)
+        clear_drafts(session, project_id, number)
         session.commit()
         return True
     except Exception:
         session.rollback()
         raise
+
+
+def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None:
+    """Remove a committed chapter and everything it added to the canon.
+
+    Facts it introduced are deleted, threads it opened are deleted and threads it closed are
+    opened again, so the next attempt starts from the canon as it was before the chapter.
+    """
+    session.execute(
+        delete(CanonFact).where(
+            CanonFact.project_id == project_id, CanonFact.source_chapter == number
+        )
+    )
+    session.execute(
+        delete(CanonThread).where(
+            CanonThread.project_id == project_id, CanonThread.opened_chapter == number
+        )
+    )
+    session.execute(
+        update(CanonThread)
+        .where(CanonThread.project_id == project_id, CanonThread.closed_chapter == number)
+        .values(closed_chapter=None)
+    )
+    clear_drafts(session, project_id, number)
+    session.execute(
+        delete(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
+    )

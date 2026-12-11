@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -30,6 +31,10 @@ class RunCancelled(Exception):
     """The user asked the current run to stop."""
 
 
+class LeaseLost(Exception):
+    """Another worker owns the run now (its lease epoch moved on): stop and write nothing."""
+
+
 class RunInterrupted(Exception):
     """The worker is shutting down: stop at the next safe point and re-queue the run."""
 
@@ -50,4 +55,5 @@ class LlmClient(Protocol):
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
+        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult: ...

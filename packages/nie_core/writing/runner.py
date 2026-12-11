@@ -26,6 +26,7 @@ from nie_core.llm.types import (
     LeaseLost,
     LlmClient,
     LlmFatalError,
+    LlmTransientError,
     RunCancelled,
     RunInterrupted,
 )
@@ -342,6 +343,12 @@ def execute_run(
                     "chapter attempt failed", extra={"chapter": number, "attempt": attempts}
                 )
                 engine.log("retry", f"Lần {attempts} thất bại: {message}", number)
+                if isinstance(exc, LlmTransientError):
+                    llm.rewind()  # the network failed, not the answers: reuse them
+                else:
+                    with session_factory() as session:
+                        store.clear_checkpoints(session, project_id, number)
+                        session.commit()
                 if attempts >= MAX_CHAPTER_ATTEMPTS:
                     fail(f"Chương {number} thất bại sau {attempts} lần: {message}")
                     return

@@ -1,5 +1,8 @@
 """The only way to a model: rights, budget and the ledger around any LlmClient.
 
+While a chapter is unfinished each answer is also checkpointed, so a restart gets it back
+instead of paying again.
+
 Every attempt gets its own ``model_invocations`` row, written as RESERVED before the request is
 sent and settled with what it cost. Reserve and settle run inside the database (migration 0009),
 because the runtime role may only read the ledger.
@@ -9,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -16,11 +20,12 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from nie_core.config import Settings
-from nie_core.db.models import ModelInvocation
-from nie_core.llm.artifacts import store_artifact
+from nie_core.db.models import CallCheckpoint, ModelInvocation
+from nie_core.llm.artifacts import load_artifact, store_artifact
 from nie_core.llm.pricing import DRY_RUN_PREFIX, cost_usd, price_for
 from nie_core.llm.rights import check_egress
 from nie_core.llm.types import (
@@ -51,6 +56,12 @@ def effective_budget(own: Decimal | float | None, ceiling: float) -> float:
     return ceiling if own is None else min(float(own), ceiling)
 
 
+def _whole_or_raise(text_: str, finish_reason: str) -> str:
+    if finish_reason != "stop":
+        raise LlmTruncated(finish_reason, text_)
+    return text_
+
+
 class BudgetedLlm:
     def __init__(
         self,
@@ -74,6 +85,9 @@ class BudgetedLlm:
         self._release_id = release_id
         # Set by the engine while it works on one chapter, so calls can be traced back to it.
         self.chapter_number: int | None = None
+        # How many times each prompt was asked by this object, per chapter.
+        self._asked: dict[tuple[int, str], int] = {}
+        self._lock = threading.Lock()
 
     def model_for(self, role: str) -> str:
         s = self._settings
@@ -103,6 +117,11 @@ class BudgetedLlm:
             total = session.scalar(select(func.coalesce(func.sum(ModelInvocation.cost_usd), 0)))
         return float(total or 0)
 
+    def rewind(self) -> None:
+        """Start a chapter attempt over: its checkpointed answers are served again."""
+        with self._lock:
+            self._asked.clear()
+
     def complete(
         self,
         *,
@@ -113,6 +132,25 @@ class BudgetedLlm:
         purpose: str = "",
     ) -> str:
         """The model's whole answer. Each attempt is gated, held and recorded on its own."""
+        request = {
+            "model": self.model_for(role),
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        request_sha = store_artifact(self._settings.data_root, request)
+        chapter = self.chapter_number
+        checkpoint: tuple[int, str, int] | None = None
+        if chapter is not None:
+            with self._lock:
+                ordinal = self._asked.get((chapter, request_sha), 0) + 1
+                self._asked[(chapter, request_sha)] = ordinal
+            checkpoint = (chapter, request_sha, ordinal)
+            saved = self._saved_answer(checkpoint)
+            if saved is not None:
+                if self._before_call is not None:
+                    self._before_call()
+                return _whole_or_raise(*saved)
         attempts = max(1, int(getattr(self._client, "max_attempts", 1)))
         sleep: Callable[[float], None] = getattr(self._client, "retry_sleep", time.sleep)
         call_id = uuid.uuid4()
@@ -120,7 +158,7 @@ class BudgetedLlm:
         while True:
             try:
                 return self._attempt(
-                    call_id, attempt, role, messages, temperature, max_tokens, purpose
+                    call_id, attempt, role, request, request_sha, checkpoint, purpose
                 )
             except LlmTransientError as exc:
                 if attempts == 1:
@@ -139,21 +177,23 @@ class BudgetedLlm:
         call_id: uuid.UUID,
         attempt: int,
         role: str,
-        messages: list[dict[str, str]],
-        temperature: float,
-        max_tokens: int,
+        request: dict[str, Any],
+        request_sha: str,
+        checkpoint: tuple[int, str, int] | None,
         purpose: str,
     ) -> str:
         if self._before_call is not None:
             self._before_call()
-        model = self.model_for(role)
+        model: str = request["model"]
+        messages: list[dict[str, str]] = request["messages"]
+        temperature: float = request["temperature"]
+        max_tokens: int = request["max_tokens"]
         price = price_for(model, self._settings)
         estimated_in = sum(len(m["content"]) for m in messages) // 2 + 8
         worst_case = cost_usd(estimated_in, max_tokens, price)
         external = bool(getattr(self._client, "external", False))
         provider = str(getattr(self._client, "provider", "mock"))
         params = {"temperature": temperature, "max_tokens": max_tokens}
-        request = {"model": model, "messages": messages, **params}
         invocation_id = self._reserve(
             worst_case,
             {
@@ -167,7 +207,7 @@ class BudgetedLlm:
                 "model": model,
                 "purpose": purpose,
                 "params": params,
-                "request_sha256": store_artifact(self._settings.data_root, request),
+                "request_sha256": request_sha,
             },
         )
         egress_event_id: int | None = None
@@ -212,6 +252,7 @@ class BudgetedLlm:
             if result.usage_estimated
             else cost_usd(result.tokens_in, result.tokens_out, price)
         )
+        response_sha = self._keep_response(result)
         settle(
             "OK",
             usd,
@@ -224,13 +265,45 @@ class BudgetedLlm:
             model_returned=result.model_returned,
             provider_request_id=result.request_id,
             system_fingerprint=result.system_fingerprint,
-            response_sha256=self._keep_response(result),
+            response_sha256=response_sha,
         )
         if result.finish_reason in _INTERRUPTED:
             raise LlmTransientError(result.finish_reason)
-        if result.finish_reason != "stop":
-            raise LlmTruncated(result.finish_reason, result.text)
-        return result.text
+        if checkpoint is not None and response_sha is not None:
+            self._save_answer(checkpoint, response_sha, result.finish_reason)
+        return _whole_or_raise(result.text, result.finish_reason)
+
+    def _saved_answer(self, checkpoint: tuple[int, str, int]) -> tuple[str, str] | None:
+        chapter, request_sha, ordinal = checkpoint
+        with self._sf() as session:
+            row = session.get(CallCheckpoint, (self._project_id, chapter, request_sha, ordinal))
+            if row is None:
+                return None
+            response_sha, finish_reason = row.response_sha256, row.finish_reason
+        try:
+            payload = load_artifact(self._settings.data_root, response_sha)
+        except OSError:
+            return None  # the file is gone: ask again
+        return str(payload["text"]), finish_reason
+
+    def _save_answer(
+        self, checkpoint: tuple[int, str, int], response_sha: str, finish_reason: str
+    ) -> None:
+        chapter, request_sha, ordinal = checkpoint
+        with self._sf() as session:
+            session.execute(
+                pg_insert(CallCheckpoint)
+                .values(
+                    project_id=self._project_id,
+                    chapter_number=chapter,
+                    request_sha256=request_sha,
+                    ordinal=ordinal,
+                    response_sha256=response_sha,
+                    finish_reason=finish_reason[:40],
+                )
+                .on_conflict_do_nothing()
+            )
+            session.commit()
 
     def _keep_response(self, result: LlmResult) -> str | None:
         try:

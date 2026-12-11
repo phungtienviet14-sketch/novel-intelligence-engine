@@ -15,6 +15,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from nie_core.db.models import (
+    CallCheckpoint,
     CanonFact,
     CanonThread,
     Chapter,
@@ -235,7 +236,17 @@ def add_decision(
     )
 
 
+def clear_checkpoints(session: Session, project_id: uuid.UUID, number: int) -> None:
+    """Forget the answers received for this chapter: the next attempt asks again."""
+    session.execute(
+        delete(CallCheckpoint).where(
+            CallCheckpoint.project_id == project_id, CallCheckpoint.chapter_number == number
+        )
+    )
+
+
 def clear_drafts(session: Session, project_id: uuid.UUID, number: int) -> None:
+    clear_checkpoints(session, project_id, number)
     session.execute(
         delete(SceneDraft).where(
             SceneDraft.project_id == project_id, SceneDraft.chapter_number == number

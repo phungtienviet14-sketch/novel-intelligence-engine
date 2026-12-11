@@ -344,6 +344,25 @@ class ModelInvocation(Base):
     settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class CallCheckpoint(Base):
+    """An answer received while writing a chapter that is not finished yet.
+
+    Deleted with the chapter's scene drafts.
+    """
+
+    __tablename__ = "call_checkpoints"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), primary_key=True
+    )
+    chapter_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    response_sha256: Mapped[str] = mapped_column(String(64))
+    finish_reason: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class BudgetAccount(Base):
     """Single-row account serialising reservations (the row lock is the mutex)."""
 

@@ -47,6 +47,7 @@ TABLE_GRANTS: dict[str, str] = {
     # A recorded release is never rewritten; only the channel pointer moves.
     "harness_releases": "SELECT, INSERT",
     "release_channels": "SELECT, INSERT, UPDATE",
+    "call_checkpoints": "SELECT, INSERT, DELETE",
 }
 _SEQUENCES = ("decision_log_id_seq", "egress_events_id_seq")
 _FUNCTIONS = (

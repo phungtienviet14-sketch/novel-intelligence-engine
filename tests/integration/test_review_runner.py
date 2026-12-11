@@ -65,7 +65,8 @@ def test_shutdown_mid_chapter_requeues_and_resumes(engine, settings):
     resumed = MockLlm()
     execute(engine, settings, run_id, resumed)
     assert run_row(engine, run_id).status == "succeeded"
-    assert resumed.tasks("scene") == 4 and resumed.tasks("bible") == 0
+    # scene 2's first draft arrived before the shutdown: it comes back from its checkpoint
+    assert resumed.tasks("scene") == 3 and resumed.tasks("bible") == 0
 
 
 def test_cancel_during_a_chapter_keeps_the_drafts(engine, settings):

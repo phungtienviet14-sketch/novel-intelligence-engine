@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import random
 import uuid
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -163,7 +164,7 @@ class WritingEngine:
         self.llm = llm
         self.project_id = project_id
         self.gates = gates or GateConfig()
-        self.rng = rng or random.Random()
+        self.rng = rng
         self.plan_batch = plan_batch
 
     # ------------------------------------------------------------------ helpers
@@ -355,7 +356,10 @@ class WritingEngine:
             )
         else:
             pair = list(pool)
-            self.rng.shuffle(pair)  # anonymous: the judge cannot tell which temperature wrote it
+            # Anonymous: the judge cannot tell which temperature wrote it. Seeded by the texts,
+            # so a restarted chapter asks the judge the same question.
+            rng = self.rng or random.Random(zlib.crc32("".join(pair).encode()))
+            rng.shuffle(pair)
             winner, reason = 0, "mặc định"
             try:
                 verdict = self._json(

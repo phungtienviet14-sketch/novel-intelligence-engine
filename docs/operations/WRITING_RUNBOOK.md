@@ -128,7 +128,9 @@ requests with other `Host` headers get HTTP 400.
 
 Nothing needs manual repair. If the worker or machine stops mid-chapter, restart the stack.
 The unfinished run is picked up again after its heartbeat goes stale (2 minutes) and resumes
-from the last accepted scene.
+from the last accepted scene. Answers already received for the unfinished chapter are kept
+(`call_checkpoints`) and reused, so at most the call that was in flight is paid again. A chapter
+that failed for a reason other than the network is asked from scratch.
 
 ## Backup and restore
 

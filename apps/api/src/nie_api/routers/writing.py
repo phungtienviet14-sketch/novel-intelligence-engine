@@ -26,6 +26,8 @@ from nie_core.schemas.writing import (
     DraftOut,
     HeldDecision,
     InvocationOut,
+    MergeRequest,
+    ProfileOut,
     ProjectOut,
     ProviderOut,
     ReleaseOut,
@@ -181,6 +183,27 @@ def get_canon_commits(
     project_id: uuid.UUID, session: Session = Depends(get_session)
 ) -> list[CanonCommitOut]:
     return service.canon_commits(session, project_id)
+
+
+@router.get("/projects/{project_id}/entities", response_model=list[ProfileOut])
+def list_profiles(
+    project_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[ProfileOut]:
+    return service.list_profiles(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/entities/{entity_id}/merge",
+    response_model=list[ProfileOut],
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def merge_profiles(
+    project_id: uuid.UUID,
+    entity_id: uuid.UUID,
+    body: MergeRequest,
+    session: Session = Depends(get_session),
+) -> list[ProfileOut]:
+    return service.merge_profiles(session, project_id, entity_id, body.into_id)
 
 
 @router.get("/projects/{project_id}/drafts", response_model=list[DraftOut])

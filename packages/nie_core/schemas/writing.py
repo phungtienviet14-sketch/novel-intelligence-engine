@@ -305,3 +305,28 @@ class DraftOut(BaseModel):
     created_at: datetime
     decided_at: datetime | None
     findings: list[FindingOut]
+
+
+class ProfileFactOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    predicate: str
+    value: str
+    chapter_number: int
+    quote: str
+
+
+class ProfileOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    type: str
+    name: str
+    aliases: list[str]
+    facts: list[ProfileFactOut]
+
+
+class MergeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    into_id: uuid.UUID

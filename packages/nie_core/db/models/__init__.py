@@ -1,5 +1,12 @@
 """Importing this package registers every model on ``Base.metadata``."""
 
+from nie_core.db.models.knowledge import (
+    Assertion,
+    Entity,
+    EntityAlias,
+    EntityMerge,
+    EvidenceRef,
+)
 from nie_core.db.models.projects import NovelProject, NovelSource, SourceRevision
 from nie_core.db.models.source import SourceChapter, SourceNote
 from nie_core.db.models.system import WorkerHeartbeat
@@ -30,6 +37,11 @@ from nie_core.db.models.writing import (
 
 __all__ = [
     "Approval",
+    "Assertion",
+    "Entity",
+    "EntityAlias",
+    "EntityMerge",
+    "EvidenceRef",
     "BudgetAccount",
     "CallCheckpoint",
     "CanonBranch",

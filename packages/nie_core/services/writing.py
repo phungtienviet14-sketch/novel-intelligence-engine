@@ -41,6 +41,7 @@ from nie_core.schemas.writing import (
     FindingOut,
     HeldChapterOut,
     InvocationOut,
+    ProfileOut,
     ProjectOut,
     ReleaseOut,
     RunOut,
@@ -529,6 +530,23 @@ def acknowledge_chapter(session: Session, project_id: uuid.UUID, number: int) ->
     )
     session.commit()
     return get_chapter(session, project_id, number)
+
+
+def list_profiles(session: Session, project_id: uuid.UUID) -> list[ProfileOut]:
+    get_project(session, project_id)
+    return [ProfileOut.model_validate(p) for p in store.profiles(session, project_id)]
+
+
+def merge_profiles(
+    session: Session, project_id: uuid.UUID, from_id: uuid.UUID, into_id: uuid.UUID
+) -> list[ProfileOut]:
+    get_project(session, project_id)
+    try:
+        store.merge_entities(session, project_id, from_id, into_id)
+    except store.MergeRefused as exc:
+        raise ConflictError("Không gộp được hai mục này.") from exc
+    session.commit()
+    return list_profiles(session, project_id)
 
 
 def list_drafts(session: Session, project_id: uuid.UUID) -> list[DraftOut]:

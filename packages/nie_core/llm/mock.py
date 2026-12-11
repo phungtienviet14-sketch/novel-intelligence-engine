@@ -180,6 +180,23 @@ def default_responder(model: str, messages: list[dict[str, str]]) -> str:
         return json.dumps({"chapters": chapters}, ensure_ascii=False)
     if task == "scene":
         return make_prose(rng, 600)
+    if task == "extract":
+        found = _TEXT.search(messages[-1]["content"])
+        quote = " ".join(found.group(1).split())[:60] if found else ""
+        return json.dumps(
+            {
+                "entities": [{"name": "Lâm", "type": "CHARACTER", "aliases": []}],
+                "assertions": [
+                    {
+                        "subject": "Lâm",
+                        "predicate": "tình trạng",
+                        "value": "đang đi",
+                        "quote": quote,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
     if task == "pair":
         return json.dumps({"winner": "1", "reason": "giả lập"}, ensure_ascii=False)
     if task == "edit":

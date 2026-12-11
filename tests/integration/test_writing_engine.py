@@ -149,7 +149,7 @@ def test_judge_uses_a_different_model_than_the_writer(engine, settings):
     env.engine.write_chapter(1)
     judge_tasks = {t for t, m in env.mock.calls if m == "mock-judge"}
     writer_tasks = {t for t, m in env.mock.calls if m == "mock-writer"}
-    assert judge_tasks == {"pick_premise", "pair", "check"}
+    assert judge_tasks == {"pick_premise", "pair", "check", "extract"}
     assert {"premises", "bible", "plan", "scene", "edit"} <= writer_tasks
     assert not judge_tasks & {"scene", "revise"}
 

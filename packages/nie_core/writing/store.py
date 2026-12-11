@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from nie_core.db.models import (
     Approval,
+    Assertion,
     CallCheckpoint,
     CanonBranch,
     CanonCommit,
@@ -28,6 +29,10 @@ from nie_core.db.models import (
     ChapterRevision,
     DecisionLog,
     Draft,
+    Entity,
+    EntityAlias,
+    EntityMerge,
+    EvidenceRef,
     Finding,
     SceneDraft,
     SourceChapter,
@@ -36,6 +41,7 @@ from nie_core.db.models import (
 )
 from nie_core.llm.types import LeaseLost
 from nie_core.writing.gates import NOT_DISMISSABLE
+from nie_core.writing.knowledge import norm
 from nie_core.writing.text import words
 
 SOURCE_TAIL_CHARS = 2500
@@ -318,7 +324,8 @@ def save_draft(
 ) -> uuid.UUID:
     """Keep a reviewed chapter and its findings. Replaces any open draft. The caller commits."""
     close_drafts(session, project_id, number, "SUPERSEDED")
-    delta = [payload.get(k) for k in ("summary", "facts", "threads_opened", "threads_closed")]
+    keys = ("summary", "facts", "threads_opened", "threads_closed", "knowledge")
+    delta = [payload.get(k) for k in keys]
     draft = Draft(
         project_id=project_id,
         chapter_number=number,
@@ -415,6 +422,7 @@ def approve_draft(session: Session, draft: Draft) -> bool:
         approval_mode="HUMAN",
         release_id=draft.release_id,
         draft_id=draft.id,
+        knowledge=payload.get("knowledge"),
     )
 
 
@@ -455,7 +463,7 @@ def record_commit(
     chapter_number: int | None = None,
     release_id: str | None = None,
     draft_id: uuid.UUID | None = None,
-) -> None:
+) -> uuid.UUID:
     """Add the next commit to the story's branch. The caller commits with the change itself."""
     session.execute(
         pg_insert(CanonBranch)
@@ -482,8 +490,10 @@ def record_commit(
     parent = session.scalar(
         select(CanonCommit.id).where(CanonCommit.branch_id == branch_id, CanonCommit.seq == seq - 1)
     )
+    commit_id = uuid.uuid4()
     session.add(
         CanonCommit(
+            id=commit_id,
             project_id=project_id,
             branch_id=branch_id,
             seq=seq,
@@ -497,6 +507,8 @@ def record_commit(
             content_sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
         )
     )
+    session.flush()  # what the commit adds points at it
+    return commit_id
 
 
 def commit_chapter(
@@ -515,6 +527,7 @@ def commit_chapter(
     approval_mode: str = "AUTO_GATED",
     release_id: str | None = None,
     draft_id: uuid.UUID | None = None,
+    knowledge: dict[str, Any] | None = None,
 ) -> bool:
     """Atomically store the chapter, its canon deltas and clear its drafts.
 
@@ -594,7 +607,7 @@ def commit_chapter(
                 raise ReviewBlocked("còn lỗi chặn")
             draft.status = "ACCEPTED"
             draft.decided_at = func.now()
-        record_commit(
+        commit_id = record_commit(
             session,
             project_id,
             draft_id=draft_id,
@@ -604,6 +617,8 @@ def commit_chapter(
             chapter_number=number,
             release_id=release_id,
         )
+        if knowledge:
+            _insert_knowledge(session, project_id, number, commit_id, knowledge)
         clear_drafts(session, project_id, number)
         session.commit()
         return True
@@ -622,13 +637,22 @@ def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None
         select(Chapter).where(Chapter.project_id == project_id, Chapter.number == number)
     )
     if chapter is not None:
-        record_commit(
+        commit_id = record_commit(
             session,
             project_id,
             kind="RETCON",
             approval_mode="HUMAN",
             content=f"{chapter.title}\n{chapter.body}",
             chapter_number=number,
+        )
+        session.execute(
+            update(Assertion)
+            .where(
+                Assertion.project_id == project_id,
+                Assertion.chapter_number == number,
+                Assertion.retracted_commit_id.is_(None),
+            )
+            .values(retracted_commit_id=commit_id)
         )
     session.execute(
         delete(CanonFact).where(
@@ -722,3 +746,211 @@ def seed_canon(
             approval_mode="IMPORT",
             content="\n".join(sorted([*facts, *threads])),
         )
+
+
+# ---------------------------------------------------------------------- people and places
+@dataclass(frozen=True, slots=True)
+class Fact:
+    predicate: str
+    value: str
+    chapter_number: int
+    quote: str
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    id: uuid.UUID
+    type: str
+    name: str
+    aliases: list[str]
+    facts: list[Fact]
+
+
+def _merge_targets(session: Session, project_id: uuid.UUID) -> dict[uuid.UUID, uuid.UUID]:
+    rows = session.execute(
+        select(EntityMerge.from_id, EntityMerge.into_id).where(EntityMerge.project_id == project_id)
+    )
+    return {row.from_id: row.into_id for row in rows}
+
+
+def _resolve(entity_id: uuid.UUID, merges: dict[uuid.UUID, uuid.UUID]) -> uuid.UUID:
+    while entity_id in merges:  # merge_entities refuses cycles
+        entity_id = merges[entity_id]
+    return entity_id
+
+
+def _alias_index(session: Session, project_id: uuid.UUID) -> dict[str, uuid.UUID]:
+    merges = _merge_targets(session, project_id)
+    rows = session.execute(
+        select(EntityAlias.alias_norm, EntityAlias.entity_id)
+        .where(EntityAlias.project_id == project_id)
+        .order_by(EntityAlias.created_at)
+    )
+    index: dict[str, uuid.UUID] = {}
+    for row in rows:
+        index.setdefault(row.alias_norm, _resolve(row.entity_id, merges))
+    return index
+
+
+def _insert_knowledge(
+    session: Session,
+    project_id: uuid.UUID,
+    number: int,
+    commit_id: uuid.UUID,
+    knowledge: dict[str, Any],
+) -> None:
+    """Add what a verified delta says. Names already known keep their entity."""
+    index = _alias_index(session, project_id)
+    owner = {"project_id": project_id, "added_commit_id": commit_id}
+    for item in knowledge.get("entities") or []:
+        names = [item["name"], *item.get("aliases", [])]
+        entity_id = next((index[norm(n)] for n in names if norm(n) in index), None)
+        display = entity_id is None
+        if entity_id is None:
+            entity_id = uuid.uuid4()
+            session.add(Entity(id=entity_id, type=item["type"], chapter_number=number, **owner))
+            session.flush()
+        for name in names:
+            if norm(name) not in index:
+                index[norm(name)] = entity_id
+                session.add(
+                    EntityAlias(
+                        entity_id=entity_id,
+                        alias=name,
+                        alias_norm=norm(name),
+                        is_display=display,
+                        **owner,
+                    )
+                )
+                display = False
+    session.flush()
+    live = {
+        (row.entity_id, norm(row.predicate), norm(row.value))
+        for row in session.scalars(
+            select(Assertion).where(
+                Assertion.project_id == project_id, Assertion.retracted_commit_id.is_(None)
+            )
+        )
+    }
+    for item in knowledge.get("assertions") or []:
+        entity_id = index.get(norm(item["subject"]))
+        if entity_id is None:
+            continue
+        key = (entity_id, norm(item["predicate"]), norm(item["value"]))
+        if key in live:
+            continue
+        live.add(key)
+        assertion_id = uuid.uuid4()
+        session.add(
+            Assertion(
+                id=assertion_id,
+                entity_id=entity_id,
+                predicate=item["predicate"],
+                value=item["value"],
+                chapter_number=number,
+                **owner,
+            )
+        )
+        session.flush()
+        session.add(
+            EvidenceRef(assertion_id=assertion_id, quote=item["quote"], chapter_number=number)
+        )
+
+
+def profiles(session: Session, project_id: uuid.UUID, upto: int | None = None) -> list[Profile]:
+    """Everyone and everything the clean chapters before ``upto`` say something about."""
+    merges = _merge_targets(session, project_id)
+    where = [
+        Assertion.project_id == project_id,
+        Assertion.retracted_commit_id.is_(None),
+        Assertion.chapter_number.not_in(_flagged_chapters(project_id)),
+    ]
+    if upto is not None:
+        where.append(Assertion.chapter_number < upto)
+    rows = session.execute(
+        select(Assertion, EvidenceRef.quote)
+        .join(EvidenceRef, EvidenceRef.assertion_id == Assertion.id)
+        .where(*where)
+        .order_by(Assertion.chapter_number, Assertion.created_at)
+    ).all()
+    facts: dict[uuid.UUID, list[Fact]] = {}
+    for assertion, quote in rows:
+        facts.setdefault(_resolve(assertion.entity_id, merges), []).append(
+            Fact(assertion.predicate, assertion.value, assertion.chapter_number, quote)
+        )
+    names: dict[uuid.UUID, list[tuple[bool, str]]] = {}
+    for alias in session.scalars(
+        select(EntityAlias)
+        .where(EntityAlias.project_id == project_id)
+        .order_by(EntityAlias.created_at)
+    ):
+        target = _resolve(alias.entity_id, merges)
+        # a merged-away entity gives its names but not the display name
+        display = alias.is_display and target == alias.entity_id
+        names.setdefault(target, []).append((display, alias.alias))
+    out = []
+    for entity in session.scalars(
+        select(Entity)
+        .where(Entity.id.in_(facts))
+        .order_by(Entity.chapter_number, Entity.created_at)
+    ):
+        known = sorted(names.get(entity.id, []), key=lambda pair: not pair[0])
+        out.append(
+            Profile(
+                id=entity.id,
+                type=entity.type,
+                name=known[0][1] if known else "?",
+                aliases=[alias for _, alias in known[1:]],
+                facts=facts[entity.id],
+            )
+        )
+    return out
+
+
+def character_notes(
+    session: Session, project_id: uuid.UUID, upto: int, mentions: str, limit: int = 40
+) -> list[str]:
+    """The latest state of everyone named in ``mentions``, one line each, for the prompt."""
+    haystack = norm(mentions)
+    lines: list[str] = []
+    for profile in profiles(session, project_id, upto):
+        if not any(norm(n) in haystack for n in (profile.name, *profile.aliases)):
+            continue
+        latest = {norm(f.predicate): f for f in profile.facts}
+        stated = "; ".join(
+            f"{f.predicate}: {f.value} (ch.{f.chapter_number})" for f in latest.values()
+        )
+        lines.append(f"Hồ sơ {profile.name}: {stated}")
+    return lines[:limit]
+
+
+class MergeRefused(ValueError):
+    """The two cannot be merged: unknown, the same one, or already one."""
+
+
+def merge_entities(
+    session: Session, project_id: uuid.UUID, from_id: uuid.UUID, into_id: uuid.UUID
+) -> None:
+    """The owner says two entries are one. The caller commits."""
+    found = set(
+        session.scalars(
+            select(Entity.id).where(
+                Entity.project_id == project_id, Entity.id.in_((from_id, into_id))
+            )
+        )
+    )
+    merges = _merge_targets(session, project_id)
+    if found != {from_id, into_id} or from_id in merges or _resolve(into_id, merges) == from_id:
+        raise MergeRefused("không gộp được hai mục này")
+    commit_id = record_commit(
+        session,
+        project_id,
+        kind="CORRECTION",
+        approval_mode="HUMAN",
+        content=f"merge {from_id} -> {into_id}",
+    )
+    session.add(
+        EntityMerge(
+            from_id=from_id, into_id=into_id, project_id=project_id, added_commit_id=commit_id
+        )
+    )

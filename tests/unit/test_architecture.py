@@ -32,6 +32,11 @@ CANON = (
     "Draft",
     "Finding",
     "Approval",
+    "Entity",
+    "EntityAlias",
+    "EntityMerge",
+    "Assertion",
+    "EvidenceRef",
 )
 CANON_WRITER = "nie_core/writing/store.py"
 

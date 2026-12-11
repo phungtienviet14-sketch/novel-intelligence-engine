@@ -7,11 +7,12 @@ it, rewrite it, or cancel. Nothing unreviewed enters the canon.
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import uuid
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -24,6 +25,7 @@ from nie_core.source.study import SourceStudy
 from nie_core.writing import store
 from nie_core.writing.gates import GateConfig, Issue, hard_checks, metrics, words
 from nie_core.writing.jsonutil import extract_json
+from nie_core.writing.knowledge import verify_delta
 from nie_core.writing.prompts import (
     TEXT_CLOSE,
     TEXT_OPEN,
@@ -31,6 +33,7 @@ from nie_core.writing.prompts import (
     brief_text,
     check_messages,
     edit_messages,
+    extract_messages,
     pair_messages,
     pick_messages,
     plan_messages,
@@ -498,6 +501,34 @@ class WritingEngine:
         assert best is not None
         return best, evaluations
 
+    def _extract(self, number: int, best: _Best) -> dict[str, Any]:
+        """What the chosen text establishes. Claims without a quote from it are dropped."""
+        with self.sf() as session:
+            known = [
+                name
+                for p in store.profiles(session, self.project_id, number)
+                for name in (p.name, *p.aliases)
+            ]
+        try:
+            raw = self._json(
+                role="judge",
+                messages=extract_messages(best.body, known[-200:]),
+                temperature=0.1,
+                max_tokens=3000,
+                purpose="extract",
+            )
+        except LlmFormatError:
+            best.issues.append(
+                Issue("extract.schema_invalid", "Không trích được nội dung chương.", True)
+            )
+            return {}
+        delta, dropped = verify_delta(raw, best.body, known)
+        if dropped:
+            best.issues.append(
+                Issue("evidence.missing", f"{dropped} điều không có câu trích đúng, đã bỏ.", False)
+            )
+        return delta
+
     # ------------------------------------------------------------------ chapter
     def write_chapter(self, number: int) -> ChapterResult:
         self.llm.chapter_number = number  # the ledger records which chapter each call served
@@ -519,6 +550,11 @@ class WritingEngine:
         with self.sf() as session:
             canon = store.canon_snapshot(session, self.project_id, number)
             drafts = store.scene_drafts(session, self.project_id, number)
+            # The people this chapter's plan names come first, before the recent facts.
+            notes = store.character_notes(
+                session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
+            )
+            canon = replace(canon, facts=[*notes, *canon.facts])
 
         scenes: list[str] = []
         for idx in range(len(plan["scenes"])):
@@ -532,6 +568,7 @@ class WritingEngine:
             scenes.append(text)
 
         best, evaluations = self._polish(bible, plan, canon, scenes)
+        knowledge = self._extract(number, best)
         flagged = any(i.blocking for i in best.issues)
         flags = {
             "issues": [i.to_dict() for i in best.issues],
@@ -548,6 +585,7 @@ class WritingEngine:
             threads_opened=best.check.get("threads_opened"),
             threads_closed=resolve_closed_threads(best.check.get("threads_closed"), canon.threads),
             flags=flags,
+            knowledge=knowledge,
         )
         with self.sf() as session:
             draft_id = store.save_draft(

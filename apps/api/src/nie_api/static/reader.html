@@ -130,6 +130,9 @@ async function refresh() {
         statusRow("Viết tiếp từ", "chương " + p.first_chapter),
       );
     }
+    const people = el("button", { type: "button", textContent: "Hồ sơ nhân vật" });
+    people.onclick = () => showProfiles(p.id);
+    box.append(people);
     if (run && run.error) box.append(el("div", { className: "warn", textContent: run.error }));
     if (run && run.status === "waiting_for_input") box.append(...waitingPanel(p.id, run));
     if (targetFor !== pid) {
@@ -311,6 +314,37 @@ function editChapter(projectId, c) {
     el("h3", { textContent: "Sửa chương " + c.number }),
     el("p", { className: "muted", textContent: "Chỉ nên sửa câu chữ: các sự kiện hệ thống đã ghi nhớ từ chương này không đổi theo." }),
     title, body, reason, el("div", { style: "display:flex; gap:6px; margin-top:8px" }, save, cancel)));
+}
+
+// What the chapters establish about people and places, each line with the words that say it.
+const TYPE_VI = { CHARACTER: "Nhân vật", LOCATION: "Địa danh", FACTION: "Thế lực", ARTIFACT: "Vật phẩm", CONCEPT: "Khái niệm", RULE: "Quy tắc" };
+async function showProfiles(projectId, given) {
+  try {
+    const list = given || await api("/projects/" + projectId + "/entities");
+    if (projectId !== pid) return;
+    const box = el("div", { className: "text" }, el("h3", { textContent: "Hồ sơ nhân vật và địa danh" }));
+    if (!list.length) box.append(el("p", { className: "muted", textContent: "Chưa có gì. Hồ sơ được ghi dần theo từng chương." }));
+    list.forEach((e) => {
+      box.append(el("h2", { textContent: e.name + " · " + (TYPE_VI[e.type] || e.type) + (e.aliases.length ? " · còn gọi: " + e.aliases.join(", ") : "") }));
+      e.facts.forEach((f) => box.append(el("div", { className: "dec" },
+        el("span", { textContent: f.predicate + ": " + f.value + " (ch." + f.chapter_number + ") " }),
+        el("span", { className: "muted", textContent: "“" + f.quote + "”" }))));
+      const others = list.filter((o) => o.id !== e.id);
+      if (!others.length) return;
+      const pick = el("select", { ariaLabel: "Gộp " + e.name + " vào" }, el("option", { value: "", textContent: "— Trùng với mục khác? Gộp vào… —" }),
+        ...others.map((o) => el("option", { value: o.id, textContent: o.name })));
+      pick.onchange = async () => {
+        if (!pick.value) return;
+        try {
+          showProfiles(projectId, await api("/projects/" + projectId + "/entities/" + e.id + "/merge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ into_id: pick.value }) }));
+          say("Đã gộp.", "ok");
+        } catch (err) { say(err.message, "warn"); }
+      };
+      box.append(pick);
+    });
+    openChapter = null;
+    $("reader").replaceChildren(box);
+  } catch (err) { say(err.message, "warn"); }
 }
 
 $("proj").onchange = (e) => { pid = e.target.value; openChapter = null; rightsKey = null; $("rights").hidden = true; $("reader").replaceChildren(el("p", { className: "muted", textContent: "Chọn một chương để đọc." })); refresh(); };

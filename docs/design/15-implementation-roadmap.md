@@ -107,6 +107,11 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ### 5.2 P3b — Entity, assertion, evidence
 
+> Đã làm bản gọn (2026-12-12, migration 0016): trích riêng sau kiểm duyệt, chỉ giữ điều có câu trích
+> nguyên văn; `entities`, `entity_aliases`, `entity_merges`, `assertions`, `evidence_refs`; gộp hai mục do
+> chủ truyện quyết; bỏ chương thì rút lại điều chương đó nói. Chưa có `source_passages`, phân tích lại
+> nguồn, tách/sửa alias, `canon_conflicts`.
+
 1. `entities`, `entity_aliases`, `entity_merges`, `assertions`, `evidence_refs`, `canon_conflicts`, `source_passages`, `project_sources`; thao tác `CORRECTION` merge/split/alias và endpoint tương ứng.
 2. Extractor tách khỏi reviewer và chạy **trước** bước quyết định; một approval gắn cả hash draft lẫn hash delta. CanonDelta nằm trong artifact tới khi commit; quote phải khớp nguyên văn, quote không khớp thì bỏ assertion đó (finding `INFO`).
 3. Phân tích lại nguồn có evidence; continuation đọc được commit `IMPORT`/`CORRECTION` mới của nhánh `SOURCE`; thu hồi grant loại assertion theo lineage `source_revision_ids`.
@@ -115,6 +120,10 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 **Rollback:** image của P3a (engine vẫn chạy trên `legacy.statement`); restore dump nếu đã commit dữ liệu mới.
 
 ### 5.3 P3c — Tri thức nhân vật và context pack
+
+> Đã làm phần đầu (2026-12-12): hồ sơ mới nhất của những ai có tên trong dàn ý được đặt lên đầu ngữ
+> cảnh; điều nhân vật "biết" chỉ là một predicate. Chưa có `knowledge_states`, `events`, `threads` kèm
+> trích dẫn, context pack nhiều tầng thay cửa sổ 120 fact.
 
 1. `knowledge_states`, `events`, `threads`; mỗi mục (kể cả mở/đóng thread) có quote evidence.
 2. Context pack theo tầng, thay cửa sổ "120 fact mới nhất"; có một tầng cho `legacy.statement` đã `ACCEPTED` với phần token cố định; yêu cầu cứng về `life_status`/`location` chỉ áp cho entity đã có assertion loại đó.

@@ -544,6 +544,17 @@ def test_rights_gate_and_egress_log(appdb):
     assert count(appdb.app, BudgetReservation) == 0 and count(appdb.app, LlmUsage) == 1
 
 
+def test_rights_endpoints(appdb):
+    pid = make_project(appdb.app)
+    url = f"{BASE}/projects/{pid}/rights"
+    body = {"basis": "LICENSE", "providers": ["api.example.test"], "attestation": "Có giấy phép"}
+    with TestClient(create_app(llm_settings(appdb.app_url), appdb.app)) as client:
+        assert client.post(url, json=body | {"expires_days": 1}).status_code == 201
+        assert client.get(url).json()[0]["active"]
+        assert client.delete(url).json() == {"revoked": 1}
+        assert not client.get(url).json()[0]["active"]
+
+
 def test_worker_heartbeat(appdb):
     started = datetime.now(UTC)
     beat(appdb.app, "w1", started, {"k": 1})

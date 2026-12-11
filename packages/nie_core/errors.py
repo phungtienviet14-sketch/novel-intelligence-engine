@@ -33,3 +33,8 @@ class ValidationFailed(NieError):
 class ForbiddenError(NieError):
     code = "forbidden"
     http_status = 403
+
+
+class UnsupportedMediaType(NieError):
+    code = "unsupported_media_type"
+    http_status = 415

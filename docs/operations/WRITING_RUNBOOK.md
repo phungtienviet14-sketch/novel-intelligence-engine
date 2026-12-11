@@ -19,12 +19,34 @@ After editing `.env`, run `docker compose up -d` again so the containers pick it
 Open <http://127.0.0.1:8000/reader>.
 
 1. **Truyện mới**: give a title; every other field is optional.
-2. Enter a chapter number (for example 5) and press **Viết đến chương này**.
-3. The worker writes unattended. The page shows status, cost against the budget, chapters
+2. Grant the right to send the story to the provider (see "Rights grants"); a mock run needs none.
+3. Enter a chapter number (for example 5) and press **Viết đến chương này**.
+4. The worker writes unattended. The page shows status, cost against the budget, chapters
    and the decision log. Click a chapter to read it. A flag marks chapters that were accepted
    after the automatic checks ran out of rewrites; the reader lists the reasons.
 
 Press the same button with a larger number to continue; finished chapters are skipped.
+
+## Rights grants
+
+Without an active grant for the provider's host name no call leaves the machine, and the run ends
+as `failed` with a message naming the host. Grant, list and revoke over the API
+(`GET`/`POST`/`DELETE /api/v1/writing/projects/{id}/rights`, examples in the README) or on the
+command line:
+
+```powershell
+docker compose exec api python -m nie_core.rights_cli grant <story-id> --provider api.deepseek.com --basis OWN_WORK --attest "I am the author of this story"
+docker compose exec api python -m nie_core.rights_cli revoke <story-id>
+```
+
+- Revoking stops the next call, including a retry of the call in progress. What was already sent
+  cannot be recalled.
+- `DELETE` and `revoke` withdraw every grant of the story. A revoked grant stays on record.
+- A continuation of an imported book cannot be granted as `OWN_WORK`.
+- Over the API, 403 means the request carried an `Origin` other than the API's own: use the same
+  address (scheme, host and port) as the page, or a script that sends no `Origin`. 415 means the
+  body was not sent as `application/json`. Behind a proxy that changes the scheme or `Host`,
+  browser requests are refused.
 
 ## Dry run without spending money
 
@@ -59,7 +81,7 @@ on, the API and worker connect as `nie_app`: the ledger (`llm_usage`, `budget_re
 and egress records cannot be deleted, and it cannot change the schema.
 
 It does not protect against everything: the app still reports the cost of each call itself, sets
-each story's own limit and records rights grants. Only the all-stories ceiling and the records
+each story's own limit and records rights grants (it can add and revoke them, not edit or delete). Only the all-stories ceiling and the records
 already written are out of its reach.
 
 Turn it on:

@@ -7,7 +7,12 @@ import uuid
 from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy.orm import Session
 
-from nie_api.dependencies import get_session, get_settings_dep
+from nie_api.dependencies import (
+    get_session,
+    get_settings_dep,
+    require_json,
+    require_same_origin,
+)
 from nie_core.config import Settings
 from nie_core.schemas.writing import (
     BibleOut,
@@ -16,11 +21,15 @@ from nie_core.schemas.writing import (
     DecisionOut,
     HeldDecision,
     ProjectOut,
+    RightsGrantCreate,
+    RightsGrantOut,
+    RightsRevokedOut,
     RunCreate,
     RunOut,
     UsageOut,
     WritingProjectCreate,
 )
+from nie_core.services import rights as rights_service
 from nie_core.services import writing as service
 
 router = APIRouter(prefix="/writing", tags=["writing"])
@@ -120,3 +129,43 @@ def get_usage(
 @router.get("/projects/{project_id}/bible", response_model=BibleOut)
 def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) -> BibleOut:
     return service.bible(session, project_id)
+
+
+# A grant opens the gate that lets a story leave the machine, and this API has no login: the
+# writes refuse what a web page on another origin could make the owner's browser send.
+@router.get("/projects/{project_id}/rights", response_model=list[RightsGrantOut])
+def list_rights(
+    project_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[RightsGrantOut]:
+    return rights_service.list_grants(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/rights",
+    response_model=RightsGrantOut,
+    status_code=201,
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def grant_rights(
+    project_id: uuid.UUID, body: RightsGrantCreate, session: Session = Depends(get_session)
+) -> RightsGrantOut:
+    return rights_service.grant(
+        session,
+        project_id,
+        basis=body.basis,
+        providers=body.providers,
+        attestation=body.attestation,
+        created_by="api",
+        expires_days=body.expires_days,
+    )
+
+
+@router.delete(
+    "/projects/{project_id}/rights",
+    response_model=RightsRevokedOut,
+    dependencies=[Depends(require_same_origin)],
+)
+def revoke_rights(
+    project_id: uuid.UUID, session: Session = Depends(get_session)
+) -> RightsRevokedOut:
+    return RightsRevokedOut(revoked=rights_service.revoke(session, project_id))

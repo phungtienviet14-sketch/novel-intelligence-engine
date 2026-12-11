@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng NIE: viết truyện tiên hiệp tự động
 
-Bạn tạo một truyện, nhập số chương, bấm một nút. Hệ thống tự nghĩ cốt truyện, viết, tự chấm, tự sửa và lưu chương. Không bước nào chờ bạn duyệt.
+Bạn tạo một truyện, ghi quyền gửi nội dung của nó (một lần), nhập số chương, bấm một nút. Hệ thống tự nghĩ cốt truyện, viết, tự chấm, tự sửa và lưu chương. Không bước nào chờ bạn duyệt.
 
 > **Về ảnh chụp:** ảnh lấy từ một bản chạy thử với **dữ liệu minh họa viết tay**, không phải văn do DeepSeek viết. Các con số chi phí trong ảnh là số bịa để minh họa, **đừng dùng để ước tính**. Chương thật dài hơn nhiều (tối thiểu 1.500 từ).
 
@@ -81,6 +81,40 @@ Bấm **Tạo**. Hiện chưa có chức năng sửa hay xóa truyện sau khi t
 
 ## 5. Cho hệ thống viết
 
+### Ghi quyền gửi nội dung (một lần cho mỗi truyện)
+
+Mặc định không nội dung nào được gửi ra ngoài máy. Trước lần viết thật đầu tiên của mỗi truyện, bạn phải xác nhận mình có quyền gửi nó cho nhà cung cấp AI. Chạy thử (`mock`) thì không cần. Trang đọc chưa có nút cho việc này, nên dán khối sau vào PowerShell 7 (đổi tên truyện và lời xác nhận cho đúng):
+
+```powershell
+$base = "http://127.0.0.1:8000/api/v1/writing/projects"
+$truyen = (Invoke-RestMethod $base) | Where-Object title -eq "Tên truyện của bạn"
+$quyen = "$base/$($truyen.id)/rights"
+$noiDung = @{
+  basis       = "OWN_WORK"
+  providers   = @("api.deepseek.com")
+  attestation = "Tôi là tác giả của truyện này"
+} | ConvertTo-Json
+Invoke-RestMethod $quyen -Method Post -ContentType "application/json; charset=utf-8" -Body $noiDung
+```
+
+| Mục | Điền gì |
+|---|---|
+| `basis` | `OWN_WORK` (truyện của bạn), `LICENSE` (có giấy phép), `PUBLIC_DOMAIN` (đã thuộc về công chúng), `WRITTEN_PERMISSION` (được cho phép bằng văn bản), `RESEARCH_EXCEPTION` (ngoại lệ cho nghiên cứu). Truyện viết tiếp từ sách đã nạp **không** được chọn `OWN_WORK` |
+| `providers` | Tên máy chủ trong `NIE_LLM_BASE_URL`, không kèm `https://` hay đường dẫn. Mặc định `api.deepseek.com` |
+| `attestation` | Lời xác nhận của bạn, ít nhất 10 ký tự không tính khoảng trắng |
+| `expires_days` | Không bắt buộc: số ngày quyền còn hiệu lực (1–3650). Bỏ trống thì đến khi bạn thu hồi |
+
+Xem các quyền đã ghi (`active` là còn hiệu lực) và thu hồi (dùng lại `$quyen` ở trên):
+
+```powershell
+Invoke-RestMethod $quyen
+Invoke-RestMethod $quyen -Method Delete
+```
+
+Thu hồi chặn từ lệnh gọi AI kế tiếp; phần đã gửi đi thì không lấy lại được. Trang web khác mở trong trình duyệt không thể ghi hay thu hồi quyền thay bạn.
+
+### Chạy
+
 1. Ô số ở mục **Chạy tự động** là **viết đến chương số mấy** (không phải viết thêm mấy chương).
 2. Bấm **Viết đến chương này**.
 
@@ -110,7 +144,7 @@ Cột trái cho biết:
 
 ## 7. Chương có cờ ⚑
 
-Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái "chờ quyết định" để bạn nhận chương (gắn cờ ⚑), bắt viết lại, hoặc huỷ. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Trước lần chạy thật đầu tiên phải ghi quyền gửi nội dung ra nhà cung cấp bằng `python -m nie_core.rights_cli grant ...` (xem README); không có quyền thì không có lệnh gọi nào rời máy. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái "chờ quyết định" để bạn nhận chương (gắn cờ ⚑), bắt viết lại, hoặc huỷ. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
 
 ![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
 
@@ -138,6 +172,7 @@ Sửa xong thì bấm **Viết đến chương này** lần nữa. Phần đã v
 | Hiện tượng | Cách xử lý |
 |---|---|
 | `Chưa đặt NIE_LLM_API_KEY` | Điền khóa vào `.env`, chạy `docker compose up -d` |
+| `Chưa có quyền gửi nội dung truyện này tới ...` | Ghi quyền cho đúng tên máy chủ trong thông báo (mục 5), rồi bấm viết lại |
 | Lỗi HTTP 401 | Khóa sai |
 | Lỗi HTTP 402 | Tài khoản DeepSeek hết tiền, cần nạp thêm |
 | Trạng thái **hết ngân sách** | Tăng `NIE_LLM_BUDGET_USD`, chạy `docker compose up -d`, bấm viết lại |

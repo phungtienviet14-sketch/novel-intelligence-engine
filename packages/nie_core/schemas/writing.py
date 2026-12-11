@@ -3,10 +3,28 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
-from typing import Any, Literal
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    computed_field,
+    field_validator,
+)
+
+# The same values as nie_core.services.rights.BASES (a test keeps them in step).
+RightsBasis = Literal[
+    "OWN_WORK", "LICENSE", "PUBLIC_DOMAIN", "WRITTEN_PERMISSION", "RESEARCH_EXCEPTION"
+]
+_LABEL = r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+# A bare host name, as the gate compares it: no scheme, port, path or wildcard.
+Hostname = Annotated[
+    str,
+    StringConstraints(max_length=253, pattern=rf"^{_LABEL}(\.{_LABEL})*$", to_lower=True),
+]
 
 
 class BriefIn(BaseModel):
@@ -125,3 +143,47 @@ class UsageOut(BaseModel):
 class BibleOut(BaseModel):
     bible_md: str | None
     premise: dict[str, Any] | None
+
+
+class RightsGrantCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    basis: RightsBasis
+    providers: list[Hostname] = Field(min_length=1, max_length=10)
+    attestation: str = Field(max_length=2000)
+    # Omit for a grant that lasts until it is revoked.
+    expires_days: int | None = Field(default=None, ge=1, le=3650, strict=True)
+
+    @field_validator("attestation")
+    @classmethod
+    def _attestation_says_something(cls, value: str) -> str:
+        if "\x00" in value:  # PostgreSQL text cannot hold it
+            raise ValueError("Lời xác nhận chứa ký tự không hợp lệ.")
+        if sum(c.isprintable() and not c.isspace() for c in value) < 10:
+            raise ValueError("Lời xác nhận cần ít nhất 10 ký tự không phải khoảng trắng.")
+        return value
+
+
+class RightsGrantOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    basis: str
+    permitted_ops: list[str]
+    allowed_providers: list[str]
+    attestation_text: str
+    created_by: str
+    created_at: datetime
+    expires_at: datetime | None
+    revoked_at: datetime | None
+
+    @computed_field
+    @property
+    def active(self) -> bool:
+        if self.revoked_at is not None:
+            return False
+        return self.expires_at is None or self.expires_at > datetime.now(UTC)
+
+
+class RightsRevokedOut(BaseModel):
+    revoked: int

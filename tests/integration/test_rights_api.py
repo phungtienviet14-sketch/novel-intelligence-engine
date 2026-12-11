@@ -1,0 +1,258 @@
+"""Rights endpoints. A grant lets content leave the machine, so most of this is what is refused."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta
+from typing import get_args
+
+import pytest
+from sqlalchemy import func, select
+
+from nie_core.db.models import RightsGrant, WritingProject
+from nie_core.db.session import make_session_factory
+from nie_core.llm.rights import has_active_grant
+from nie_core.schemas.writing import RightsBasis
+from nie_core.services import rights
+from tests.integration.test_writing_engine import make_project
+
+BASE = "/api/v1/writing/projects"
+GRANT = {
+    "basis": "OWN_WORK",
+    "providers": ["api.deepseek.com"],
+    "attestation": "Tôi là tác giả của truyện này",
+}
+# The test client's own origin, i.e. a page served by the API itself.
+SAME_ORIGIN = "http://testserver"
+FOREIGN_ORIGINS = [
+    "https://evil.example",
+    "null",  # sandboxed frames, file:// pages and no-referrer form posts
+    "http://testserver:5173",  # same host, another port
+    "https://testserver",  # same host, another scheme
+    "http://localhost:5173",  # on the CORS allow list, which does not cover grants
+]
+
+
+def url(project_id) -> str:
+    return f"{BASE}/{project_id}/rights"
+
+
+def allowed(engine, project_id, provider="api.deepseek.com") -> bool:
+    with make_session_factory(engine)() as s:
+        return has_active_grant(s, project_id, provider)
+
+
+def grants(engine) -> int:
+    with make_session_factory(engine)() as s:
+        return s.scalar(select(func.count()).select_from(RightsGrant))
+
+
+def test_the_basis_enum_matches_the_service():
+    assert get_args(RightsBasis) == rights.BASES
+
+
+def test_grant_list_and_revoke(client, engine):
+    pid = make_project(engine)
+    assert client.get(url(pid)).json() == []
+
+    created = client.post(url(pid), json=GRANT)
+    assert created.status_code == 201
+    body = created.json()
+    assert body["basis"] == "OWN_WORK" and body["created_by"] == "api"
+    assert body["allowed_providers"] == ["api.deepseek.com"]
+    assert body["permitted_ops"] == ["EXTERNAL_PROCESSING"]
+    assert body["attestation_text"] == GRANT["attestation"]
+    assert body["expires_at"] is None and body["revoked_at"] is None and body["active"]
+    assert allowed(engine, pid)
+
+    assert client.get(url(pid)).json() == [body]
+
+    revoked = client.delete(url(pid))
+    assert revoked.status_code == 200 and revoked.json() == {"revoked": 1}
+    assert not allowed(engine, pid)
+    [listed] = client.get(url(pid)).json()
+    assert listed["id"] == body["id"] and listed["revoked_at"] and not listed["active"]
+    assert client.delete(url(pid)).json() == {"revoked": 0}
+
+
+def test_revoking_one_story_leaves_the_others(client, engine):
+    mine, other = make_project(engine), make_project(engine)
+    client.post(url(mine), json=GRANT)
+    client.post(url(other), json=GRANT)
+    assert client.delete(url(mine)).json() == {"revoked": 1}
+    assert not allowed(engine, mine) and allowed(engine, other)
+
+
+def test_expiry_and_provider_normalisation(client, engine):
+    pid = make_project(engine)
+    body = client.post(
+        url(pid),
+        json=GRANT | {"expires_days": 30, "providers": ["API.DeepSeek.com", "api.deepseek.com"]},
+    ).json()
+    assert body["allowed_providers"] == ["api.deepseek.com"]
+    created, expires = (datetime.fromisoformat(body[k]) for k in ("created_at", "expires_at"))
+    assert abs(expires - created - timedelta(days=30)) < timedelta(minutes=1)
+    assert body["active"] and allowed(engine, pid)
+
+
+def test_an_expired_grant_is_listed_as_inactive(client, engine):
+    pid = make_project(engine)
+    client.post(url(pid), json=GRANT | {"expires_days": 1})
+    with make_session_factory(engine)() as s:
+        s.query(RightsGrant).update({"expires_at": func.now() - timedelta(minutes=1)})
+        s.commit()
+    [listed] = client.get(url(pid)).json()
+    assert not listed["active"] and not allowed(engine, pid)
+
+
+def test_unknown_project_is_404(client):
+    missing = url(uuid.uuid4())
+    for response in (client.get(missing), client.post(missing, json=GRANT), client.delete(missing)):
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "not_found"
+
+
+def test_a_continuation_cannot_be_granted_as_own_work(client, engine):
+    with make_session_factory(engine)() as s:
+        project = WritingProject(slug="c1", title="C", data_class="UNVERIFIED_SOURCE")
+        s.add(project)
+        s.commit()
+        pid = project.id
+    refused = client.post(url(pid), json=GRANT)
+    assert refused.status_code == 422 and grants(engine) == 0
+    assert "LICENSE" in refused.json()["error"]["message"]
+    assert client.post(url(pid), json=GRANT | {"basis": "LICENSE"}).status_code == 201
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"basis": "FAIR_USE"},
+        {"basis": "own_work"},
+        {"providers": []},
+        {"providers": "api.deepseek.com"},
+        {"providers": [""]},
+        {"providers": ["https://api.deepseek.com"]},
+        {"providers": ["api.deepseek.com/v1"]},
+        {"providers": ["api.deepseek.com:443"]},
+        {"providers": ["*.deepseek.com"]},
+        {"providers": ["*"]},
+        {"providers": [" api.deepseek.com"]},
+        {"providers": ["api.deepseek.com\n"]},
+        {"providers": ["api..deepseek.com"]},
+        {"providers": ["-api.deepseek.com"]},
+        {"providers": ["a" * 64 + ".com"]},
+        {"providers": [".".join(["a" * 60] * 5)]},
+        {"providers": [f"p{i}.example" for i in range(11)]},
+        {"attestation": "ngắn quá"},
+        {"attestation": "   abc      "},
+        {"attestation": "a b c d e"},
+        {"attestation": "​" * 20},
+        {"attestation": "Tôi là tác giả\x00 của truyện"},
+        {"attestation": "x" * 2001},
+        {"expires_days": 0},
+        {"expires_days": -1},
+        {"expires_days": 3651},
+        {"expires_days": "30"},
+        {"expires_days": 1.5},
+        {"expires_days": True},
+        {"created_by": "someone else"},
+        {"permitted_ops": ["EXTERNAL_PROCESSING"]},
+    ],
+)
+def test_invalid_grants_are_refused(client, engine, change):
+    pid = make_project(engine)
+    response = client.post(url(pid), json=GRANT | change)
+    assert response.status_code == 422, response.text
+    assert response.json()["error"]["code"] == "validation_failed"
+    assert grants(engine) == 0
+
+
+@pytest.mark.parametrize("missing", ["basis", "providers", "attestation"])
+def test_required_fields(client, engine, missing):
+    pid = make_project(engine)
+    body = {k: v for k, v in GRANT.items() if k != missing}
+    assert client.post(url(pid), json=body).status_code == 422
+    assert grants(engine) == 0
+
+
+# ---- a web page the owner visits -----------------------------------------------------
+@pytest.mark.parametrize("origin", FOREIGN_ORIGINS)
+@pytest.mark.parametrize(
+    "content_type", ["application/json", "text/plain", "application/x-www-form-urlencoded", None]
+)
+def test_another_origin_cannot_create_a_grant(client, engine, origin, content_type):
+    pid = make_project(engine)
+    headers = {"Origin": origin} | ({"Content-Type": content_type} if content_type else {})
+    response = client.post(url(pid), content=json.dumps(GRANT).encode(), headers=headers)
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "forbidden"
+    assert grants(engine) == 0
+
+
+@pytest.mark.parametrize("origin", FOREIGN_ORIGINS)
+def test_another_origin_cannot_revoke(client, engine, origin):
+    pid = make_project(engine)
+    assert client.post(url(pid), json=GRANT).status_code == 201
+    assert client.delete(url(pid), headers={"Origin": origin}).status_code == 403
+    assert allowed(engine, pid)
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_the_preflight_of_a_foreign_page_is_refused(client, method):
+    response = client.options(
+        url(uuid.uuid4()),
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": method},
+    )
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_a_foreign_page_cannot_read_the_grants(client, engine):
+    pid = make_project(engine)
+    response = client.get(url(pid), headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_a_rebound_host_name_is_refused(client, engine):
+    pid = make_project(engine)
+    headers = {"Host": "evil.example", "Origin": "http://evil.example"}
+    assert client.post(url(pid), json=GRANT, headers=headers).status_code == 400
+    assert grants(engine) == 0
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [None, "text/plain", "text/json", "application/x-www-form-urlencoded", "application/ld+json"],
+)
+def test_a_grant_must_be_sent_as_json(client, engine, content_type):
+    """FastAPI's own strictness is a default of recent versions; the route does not rely on it."""
+    pid = make_project(engine)
+    response = client.post(
+        url(pid),
+        content=json.dumps(GRANT).encode(),
+        headers={"Content-Type": content_type} if content_type else {},
+    )
+    assert response.status_code == 415, response.text
+    assert response.json()["error"]["code"] == "unsupported_media_type"
+    assert grants(engine) == 0
+
+
+@pytest.mark.parametrize("host", ["testserver", "127.0.0.1:8000", "localhost:8000"])
+def test_the_api_s_own_pages_and_scripts_are_accepted(client, engine, host):
+    """Pages the API serves send their own origin; curl and PowerShell send none."""
+    pid = make_project(engine)
+    own = {"Host": host, "Origin": f"http://{host}"}
+    headers = own | {"Content-Type": "application/json; charset=utf-8"}
+    content = json.dumps(GRANT).encode()
+    assert client.post(url(pid), content=content, headers=headers).status_code == 201
+    assert client.delete(url(pid), headers=own).json() == {"revoked": 1}
+    assert client.post(url(pid), json=GRANT, headers={"Host": host}).status_code == 201
+    assert client.delete(url(pid), headers={"Host": host}).json() == {"revoked": 1}
+
+
+def test_same_origin_is_the_test_client_default(client, engine):
+    pid = make_project(engine)
+    response = client.post(url(pid), json=GRANT, headers={"Origin": SAME_ORIGIN})
+    assert response.status_code == 201

@@ -51,6 +51,7 @@ MAX_REVISIONS = 2
 # whole rewritten chapter several times that. Too low a ceiling silently truncates the text.
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
+EXTRACT_MAX_TOKENS = 6000  # 3000 was cut off on a 5000-word chapter
 BIBLE_MAX_TOKENS = 10000  # the bible stopped at 6000 on a real run
 REVISE_MAX_TOKENS = 12000
 
@@ -551,6 +552,15 @@ class WritingEngine:
         assert best is not None
         return best, evaluations
 
+    def _extract_json(self, body: str, known: list[str], *, compact: bool) -> dict[str, Any]:
+        return self._json(
+            role="judge",
+            messages=extract_messages(body, known[-200:], compact=compact),
+            temperature=0.1,
+            max_tokens=EXTRACT_MAX_TOKENS,
+            purpose="extract",
+        )
+
     def _extract(self, number: int, best: _Best) -> dict[str, Any]:
         """What the chosen text establishes. Claims without a quote from it are dropped."""
         with self.sf() as session:
@@ -560,13 +570,12 @@ class WritingEngine:
                 for name in (p.name, *p.aliases)
             ]
         try:
-            raw = self._json(
-                role="judge",
-                messages=extract_messages(best.body, known[-200:]),
-                temperature=0.1,
-                max_tokens=3000,
-                purpose="extract",
-            )
+            try:
+                raw = self._extract_json(best.body, known, compact=False)
+            except LlmTruncated:
+                # A long chapter's quotes can overrun the ceiling: ask once for fewer, shorter ones.
+                self.log("extract_retry", "Bộ trích xuất bị cắt giữa chừng; thử lại gọn hơn.")
+                raw = self._extract_json(best.body, known, compact=True)
         except LlmFormatError:
             best.issues.append(
                 Issue("extract.schema_invalid", "Không trích được nội dung chương.", True)

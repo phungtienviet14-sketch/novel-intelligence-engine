@@ -178,6 +178,38 @@ def test_a_bible_cut_off_twice_fails_instead_of_looping(engine, settings):
     assert env.mock.tasks("bible") == 2
 
 
+def test_extraction_cut_off_once_is_asked_again_shorter(engine, settings):
+    state = {"n": 0}
+
+    def responder(model, messages):
+        if task_of(messages) == "extract":
+            state["n"] += 1
+            if state["n"] == 1:
+                raise LlmTruncated("length", '{"entities": [{"name": "Lan"')
+            assert "TỐI ĐA 20" in messages[-1]["content"]
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    result = env.engine.write_chapter(1)
+
+    assert state["n"] == 2
+    assert not result.flags["accepted_with_flags"]
+    assert "extract.schema_invalid" not in {i["code"] for i in result.flags["issues"]}
+
+
+def test_extraction_cut_off_twice_still_blocks_the_chapter(engine, settings):
+    def responder(model, messages):
+        if task_of(messages) == "extract":
+            raise LlmTruncated("length", "{")
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
+    assert env.mock.tasks("extract") == 2
+    assert "extract.schema_invalid" in {i["code"] for i in held.value.payload["flags"]["issues"]}
+
+
 def test_judge_uses_a_different_model_than_the_writer(engine, settings):
     env = build(engine, settings)
     env.engine.write_chapter(1)

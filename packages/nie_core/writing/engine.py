@@ -51,6 +51,7 @@ MAX_REVISIONS = 2
 # whole rewritten chapter several times that. Too low a ceiling silently truncates the text.
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
+CHECK_MAX_TOKENS = 6000  # 2500 was cut off three times on a real 5000-word chapter
 EXTRACT_MAX_TOKENS = 6000  # 3000 was cut off on a 5000-word chapter
 BIBLE_MAX_TOKENS = 10000  # the bible stopped at 6000 on a real run
 REVISE_MAX_TOKENS = 12000
@@ -488,17 +489,20 @@ class WritingEngine:
             body, scenes=scenes, expected_scenes=len(plan["scenes"]), cfg=self.gates
         )
         check: dict[str, Any] = {}
+        compact = False
         for attempt in range(JUDGE_ATTEMPTS):
             try:
                 check = self._json(
                     role="judge",
-                    messages=check_messages(canon.facts, body, canon.threads),
+                    messages=check_messages(canon.facts, body, canon.threads, compact=compact),
                     temperature=0.1,
-                    max_tokens=2500,
+                    max_tokens=CHECK_MAX_TOKENS,
                     purpose="chapter_check",
                 )
                 break
-            except LlmFormatError:
+            except LlmFormatError as exc:
+                # Asking the same question again gets the same cut-off answer: ask for less.
+                compact = compact or isinstance(exc, LlmTruncated)
                 self.log(
                     "judge_retry",
                     f"Giám khảo trả lời sai định dạng (lần {attempt + 1}/{JUDGE_ATTEMPTS}).",

@@ -188,9 +188,18 @@ def edit_messages(text: str) -> list[dict[str, str]]:
 
 
 def check_messages(
-    facts: list[str], body: str, threads: list[str] | None = None
+    facts: list[str], body: str, threads: list[str] | None = None, *, compact: bool = False
 ) -> list[dict[str, str]]:
-    """``threads`` are the open story threads; the judge closes them by number, not by text."""
+    """``threads`` are the open story threads; the judge closes them by number, not by text.
+
+    The answer lists contradictions in words, so on a long chapter it can overrun the token ceiling;
+    ``compact`` is the next try after that.
+    """
+    size = (
+        "TỐI ĐA 5 mâu thuẫn, mỗi mô tả tối đa 25 từ; tối đa 8 sự thật mới. "
+        if compact
+        else "Tối đa 10 mâu thuẫn, mỗi mô tả tối đa 50 từ; tối đa 15 sự thật mới. "
+    )
     numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(threads or []))
     thread_block = f"TUYẾN ĐANG MỞ (đánh số từ 0):\n{numbered}\n\n" if numbered else ""
     return _build(
@@ -202,7 +211,9 @@ def check_messages(
         "đã được chốt trong chương (mỗi mục một câu độc lập) và tuyến mở mới (không nhắc lại tuyến "
         "đang mở). threads_closed là danh sách SỐ THỨ TỰ các tuyến đang mở đã được giải quyết trọn "
         "vẹn trong chương này (để trống nếu không có). Cuối "
-        'chương có gài móc kéo người đọc đọc tiếp không? JSON: {"contradictions":[{"mo_ta":"",'
+        "chương có gài móc kéo người đọc đọc tiếp không? "
+        + size
+        + 'JSON: {"contradictions":[{"mo_ta":"",'
         '"muc_do":"nhẹ"}],"summary":"","new_facts":[],"threads_opened":[],"threads_closed":[],'
         '"hook":true}',
         style=False,

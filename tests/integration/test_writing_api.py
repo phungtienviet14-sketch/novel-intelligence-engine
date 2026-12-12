@@ -142,6 +142,42 @@ def test_a_correction_keeps_the_earlier_text(client, engine):
     assert client.put(url.replace("/1", "/9"), json={"body": "x"}).status_code == 404
 
 
+def test_earlier_texts_of_a_removed_chapter_do_not_follow_its_number(client, engine):
+    pid = make_project(engine)
+
+    def commit(body):
+        with make_session_factory(engine)() as s:
+            store.commit_chapter(
+                s,
+                project_id=pid,
+                number=1,
+                title="Một",
+                body=body,
+                summary="x",
+                facts=[],
+                threads_opened=[],
+                threads_closed=[],
+                flags={},
+            )
+
+    url = f"/api/v1/writing/projects/{pid}/chapters/1"
+
+    def earlier_texts():
+        return [(r["revision"], r["body"]) for r in client.get(f"{url}/revisions").json()]
+
+    commit("Bản đầu của chương bỏ.")
+    assert client.put(url, json={"body": "Sửa chương sẽ bỏ."}).status_code == 200
+    assert client.delete(url).status_code == 204
+    assert earlier_texts() == []
+
+    commit("Chương viết lại.")
+    assert earlier_texts() == []
+    assert client.put(url, json={"body": "Chương viết lại, đã sửa."}).status_code == 200
+    assert earlier_texts() == [(1, "Chương viết lại.")]
+    assert client.put(url, json={"body": "Sửa thêm lần nữa."}).status_code == 200
+    assert earlier_texts() == [(2, "Chương viết lại, đã sửa."), (1, "Chương viết lại.")]
+
+
 def test_every_canon_change_is_a_commit_that_says_who_approved_it(client, engine):
     pid = make_project(engine)
     with make_session_factory(engine)() as s:
@@ -277,3 +313,19 @@ def test_a_legacy_flagged_chapter_counts_once_the_owner_acknowledges_it(client, 
     assert _canon_facts(engine, pid) == ["Lan đã chết"]
     assert client.post(f"{url}/chapters/1/acknowledge").status_code == 409
     assert client.get(f"{url}/canon/commits").json()[0]["kind"] == "DECISION"
+
+
+def test_the_same_origin_reader_can_still_write(client):
+    own = {"Origin": "http://testserver"}
+    assert create(client, title="Từ trang đọc").status_code == 201
+    assert client.post(f"{BASE}/projects", json={"title": "Tôi"}, headers=own).status_code == 201
+    assert client.post("/api/v1/projects", json={"title": "Dự án"}, headers=own).status_code == 201
+
+
+def test_a_foreign_origin_creates_nothing(client, engine):
+    foreign = {"Origin": "http://localhost:5173"}
+    before = len(client.get(f"{BASE}/projects").json())
+    assert (
+        client.post(f"{BASE}/projects", json={"title": "Ngoài"}, headers=foreign).status_code == 403
+    )
+    assert len(client.get(f"{BASE}/projects").json()) == before

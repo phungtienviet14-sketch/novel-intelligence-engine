@@ -292,6 +292,23 @@ def test_garbage_chapter_judge_blocks_the_chapter(engine, settings):
     assert count(env, Chapter) == 0 and count(env, CanonFact) == 0
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ["{}", '{"note": "ok"}', '{"contradictions": "không có"}', '{"contradictions": null}'],
+)
+def test_a_judge_reply_of_the_wrong_shape_is_a_failed_review_not_a_pass(engine, settings, reply):
+    def responder(model, messages):
+        if task_of(messages) == "check":
+            return reply
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
+    assert "judge_failed" in {i["code"] for i in held.value.payload["flags"]["issues"]}
+    assert count(env, Chapter) == 0
+
+
 def test_canon_commit_is_atomic(engine, settings, monkeypatch):
     env = build(engine, settings)
 

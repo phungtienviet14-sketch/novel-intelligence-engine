@@ -61,6 +61,19 @@ def test_unknown_model_requires_explicit_price():
     assert price_for("some-new-model", settings(llm_price_in=2, llm_price_out=3)) == (2, 3)
 
 
+def test_price_override_never_replaces_a_known_model_price():
+    s = settings(llm_price_in=0.30, llm_price_out=1.20)
+    assert price_for("deepseek-v4-pro", s) == (1.32, 3.96)
+    assert price_for("deepseek-flash", s) == (0.30, 1.20)
+    assert price_for("some-new-model", s) == (0.30, 1.20)
+
+
+@pytest.mark.parametrize("half", [{"llm_price_in": 1.0}, {"llm_price_out": 1.0}])
+def test_half_set_price_override_is_rejected(half):
+    with pytest.raises(ValueError, match="NIE_LLM_PRICE"):
+        settings(**half)
+
+
 def test_cost_formula():
     assert cost_usd(1_000_000, 1_000_000, (0.3, 1.2)) == pytest.approx(1.5)
 
@@ -146,7 +159,15 @@ def test_one_call_sends_one_request_and_says_whether_it_may_be_billed(code, bill
     assert KEY not in str(info.value)
 
 
-@pytest.mark.parametrize("failure,billed", [(httpx.ConnectError, False), (httpx.ReadTimeout, True)])
+@pytest.mark.parametrize(
+    "failure,billed",
+    [
+        (httpx.ConnectError, False),
+        (httpx.UnsupportedProtocol, False),
+        (httpx.InvalidURL, False),
+        (httpx.ReadTimeout, True),
+    ],
+)
 def test_network_errors_say_whether_the_request_left(failure, billed):
     def boom(request):
         raise failure("x")
@@ -154,6 +175,14 @@ def test_network_errors_say_whether_the_request_left(failure, billed):
     with pytest.raises(LlmTransientError) as info:
         make_client(boom).complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
     assert info.value.may_be_billed is billed
+
+
+def test_a_base_url_without_a_scheme_is_never_billed():
+    """httpx refuses it before sending anything; the ledger must not charge the worst case."""
+    client = OpenAICompatClient("api.deepseek.com", KEY, sleep=lambda _s: None)
+    with pytest.raises(LlmTransientError) as info:
+        client.complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
+    assert info.value.may_be_billed is False
 
 
 def test_a_malformed_success_may_be_billed():

@@ -44,6 +44,10 @@ docker compose exec api python -m nie_core.rights_cli revoke <story-id>
   cannot be recalled.
 - `DELETE` and `revoke` withdraw every grant of the story. A revoked grant stays on record.
 - A continuation of an imported book cannot be granted as `OWN_WORK`.
+- `RESEARCH_EXCEPTION` is not accepted as a basis for any grant: a grant covers the one
+  `EXTERNAL_PROCESSING` operation, which includes generating chapters, and that basis never allows it.
+- `--expires-days` must be 1 or more (leave it out for a grant that lasts until revoked), and each
+  `--provider` must be a bare host name such as `api.deepseek.com`; it is stored in lower case.
 - Over the API, 403 means the request carried an `Origin` other than the API's own: use the same
   address (scheme, host and port) as the page, or a script that sends no `Origin`. 415 means the
   body was not sent as `application/json`. Behind a proxy that changes the scheme or `Host`,
@@ -138,6 +142,12 @@ that failed for a reason other than the network is asked from scratch.
 `data/originals` and `data/artifacts`. `.\scripts\restore-drill.ps1 -Snapshot <folder>\snapshots\<stamp>`
 restores that dump into a temporary database, checks row counts and file hashes, and drops it
 again. Run the drill about once a month. Old snapshots are never deleted by these scripts.
+
+The row counts in `manifest.json` are read right after the dump, not inside its snapshot, so
+a running `api` or `worker` can add a row in between. `backup.ps1` records `app_running` when
+either service is up, and the drill then reports a count mismatch as a warning instead of a
+failure. For an exact comparison, stop both (`docker compose stop api worker`) before the backup.
+A relative `-Destination` is resolved against the folder you run the script from.
 
 ## Where things are
 

@@ -492,13 +492,17 @@ class WritingEngine:
         compact = False
         for attempt in range(JUDGE_ATTEMPTS):
             try:
-                check = self._json(
+                reply = self._json(
                     role="judge",
                     messages=check_messages(canon.facts, body, canon.threads, compact=compact),
                     temperature=0.1,
                     max_tokens=CHECK_MAX_TOKENS,
                     purpose="chapter_check",
                 )
+                if not isinstance(reply.get("contradictions"), list):
+                    # {} or a string would read as "nothing found": a review that never ran
+                    raise LlmFormatError("chapter_check: thiếu danh sách mâu thuẫn")
+                check = reply
                 break
             except LlmFormatError as exc:
                 # Asking the same question again gets the same cut-off answer: ask for less.
@@ -644,7 +648,9 @@ class WritingEngine:
                 continue
             text = self._write_scene(bible, plan, idx, canon, "\n\n".join(scenes))
             with self.sf() as session:
-                store.save_scene_draft(session, self.project_id, number, idx, text)
+                store.save_scene_draft(
+                    session, self.project_id, number, idx, text, lease=self.lease
+                )
                 session.commit()
             scenes.append(text)
 
@@ -676,6 +682,7 @@ class WritingEngine:
                 committed,
                 status="HUMAN_REVIEW" if flagged else "REVIEWING",
                 release_id=self.llm.release_id,
+                lease=self.lease,
             )
             session.commit()
         if flagged:

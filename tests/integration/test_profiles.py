@@ -1,6 +1,11 @@
+import threading
+import time
 import uuid
 
-from nie_core.db.models import CanonFact
+import pytest
+from sqlalchemy import select
+
+from nie_core.db.models import CanonFact, EntityMerge
 from nie_core.db.session import make_session_factory
 from nie_core.writing import store
 from tests.integration.test_writing_engine import make_project
@@ -163,3 +168,152 @@ def test_the_window_and_the_pins_never_overlap_or_leave_a_gap(engine):
     stripped = [line.split(") ", 1)[1] for line in pinned]
     assert len(recent) == 10 and len(stripped) == 20
     assert not set(recent) & set(stripped)
+
+
+def lines(profile):
+    return [(f["predicate"], f["value"]) for f in profile["facts"]]
+
+
+def test_a_state_that_goes_back_is_recorded_and_is_the_latest(client, engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "Lan ở làng Vân"))
+    commit(engine, pid, 2, knowledge("Lan", "kinh thành", "Lan tới kinh thành"))
+    commit(engine, pid, 3, knowledge("Lan", "làng Vân", "Lan về lại làng Vân"))
+    commit(engine, pid, 4, knowledge("Lan", "làng Vân", "Lan vẫn ở làng Vân"))  # nothing changed
+    [lan] = client.get(f"{BASE}/{pid}/entities").json()
+    assert [f["value"] for f in lan["facts"]] == ["làng Vân", "kinh thành", "làng Vân"]
+    with make_session_factory(engine)() as s:
+        assert store.character_notes(s, pid, 5, "Lan") == ["Hồ sơ Lan: ở: làng Vân (ch.3)"]
+
+
+def test_the_last_thing_a_chapter_says_is_the_latest_state(engine):
+    pid = make_project(engine)
+    places = [f"nơi số {n}" for n in range(12)]
+    delta = {
+        "entities": [{"name": "Lan", "type": "CHARACTER", "aliases": []}],
+        "assertions": [
+            {"subject": "Lan", "predicate": "ở", "value": place, "quote": place} for place in places
+        ],
+    }
+    commit(engine, pid, 1, delta)
+    with make_session_factory(engine)() as s:
+        [lan] = store.profiles(s, pid)
+        assert [f.value for f in lan.facts] == places
+        assert store.character_notes(s, pid, 2, "Lan") == [f"Hồ sơ Lan: ở: {places[-1]} (ch.1)"]
+
+
+def test_a_merged_entity_is_not_given_the_same_fact_twice(client, engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "kinh thành", "a"))
+    older = knowledge("Cô Út", "9", "b")
+    older["assertions"][0]["predicate"] = "tuổi"
+    commit(engine, pid, 2, older)
+    url = f"{BASE}/{pid}/entities"
+    first, second = client.get(url).json()
+    assert (
+        client.post(f"{url}/{first['id']}/merge", json={"into_id": second["id"]}).status_code == 200
+    )
+    restated = {
+        "entities": [],
+        "assertions": [{"subject": "Lan", "predicate": "ở", "value": "kinh thành", "quote": "c"}],
+    }
+    commit(engine, pid, 3, restated)
+    [only] = client.get(url).json()
+    assert [(f["predicate"], f["value"]) for f in only["facts"]] == [
+        ("ở", "kinh thành"),
+        ("tuổi", "9"),
+    ]
+
+
+def test_names_added_by_a_rejected_chapter_are_forgotten(client, engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "Lan ở làng Vân"))
+    nickname = {
+        "entities": [{"name": "Lan", "type": "CHARACTER", "aliases": ["Cô Út"]}],
+        "assertions": [{"subject": "Cô Út", "predicate": "tuổi", "value": "9", "quote": "Cô Út"}],
+    }
+    commit(engine, pid, 2, nickname)
+    url = f"{BASE}/{pid}"
+    [lan] = client.get(f"{url}/entities").json()
+    assert lan["aliases"] == ["Cô Út"]
+    assert client.delete(f"{url}/chapters/2").status_code == 204
+    [lan] = client.get(f"{url}/entities").json()
+    assert lan["aliases"] == []
+    with make_session_factory(engine)() as s:
+        assert store.character_notes(s, pid, 3, "Cô Út bước vào") == []
+    # the rewritten chapter brings a different person of that name
+    commit(engine, pid, 2, knowledge("Cô Út", "kinh thành", "Cô Út ở kinh thành"))
+    people = {p["name"]: p for p in client.get(f"{url}/entities").json()}
+    assert set(people) == {"Lan", "Cô Út"}
+    assert [f["value"] for f in people["Lan"]["facts"]] == ["làng Vân"]
+
+
+def test_names_of_a_chapter_that_stays_are_kept_after_another_is_rejected(client, engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "Lan ở làng Vân"))
+    commit(engine, pid, 2, knowledge("Hùng", "núi", "Hùng ở núi"))
+    commit(engine, pid, 3, knowledge("Mai", "biển", "Mai ở biển"))
+    assert client.delete(f"{BASE}/{pid}/chapters/3").status_code == 204
+    assert {p["name"] for p in client.get(f"{BASE}/{pid}/entities").json()} == {"Lan", "Hùng"}
+
+
+def entity_ids(engine, pid):
+    with make_session_factory(engine)() as s:
+        return [p.id for p in store.profiles(s, pid)]
+
+
+def test_two_merges_that_would_make_a_loop_cannot_both_go_through(engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "a"))
+    commit(engine, pid, 2, knowledge("Hùng", "núi", "b"))
+    a, b = entity_ids(engine, pid)
+    sf = make_session_factory(engine)
+    outcome: dict[str, object] = {}
+
+    first = sf()
+    store.merge_entities(first, pid, a, b)  # not committed yet: holds the lock
+
+    def second_merge() -> None:
+        with sf() as s:
+            try:
+                store.merge_entities(s, pid, b, a)
+                s.commit()
+                outcome["second"] = "merged"
+            except store.MergeRefused:
+                s.rollback()
+                outcome["second"] = "refused"
+
+    worker = threading.Thread(target=second_merge)
+    worker.start()
+    time.sleep(1.0)
+    first.commit()
+    first.close()
+    worker.join(timeout=20)
+    assert outcome == {"second": "refused"}
+    with sf() as s:
+        assert len(s.scalars(select(EntityMerge)).all()) == 1
+
+
+def test_resolving_a_merge_loop_ends():
+    x, y, z = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    assert store._resolve(x, {x: y, y: x}) in {x, y}
+    assert store._resolve(x, {x: y, y: z}) == z
+    assert store._resolve(z, {}) == z
+
+
+def test_a_draft_another_request_already_decided_cannot_be_committed(engine):
+    pid = make_project(engine)
+    sf = make_session_factory(engine)
+    payload = {"title": "Chương 1", "body": "thân bài", "summary": "x", "flags": {}}
+    with sf() as s:
+        draft_id = store.save_draft(s, pid, 1, payload, status="HUMAN_REVIEW")
+        s.commit()
+    mine = sf()
+    stale = mine.get(store.Draft, draft_id)
+    assert stale is not None and stale.status == "HUMAN_REVIEW"  # loaded, now out of date
+    with sf() as other:
+        store.reject_draft(other, other.get(store.Draft, draft_id))
+        other.commit()
+    with pytest.raises(store.ReviewBlocked, match="không còn mở"):
+        store.approve_draft(mine, stale)
+    mine.close()

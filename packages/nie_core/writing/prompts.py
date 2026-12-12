@@ -82,10 +82,19 @@ def pick_messages(premises: list[dict[str, Any]]) -> list[dict[str, str]]:
     )
 
 
-def bible_messages(brief: str, premise: dict[str, Any]) -> list[dict[str, str]]:
+def bible_messages(
+    brief: str, premise: dict[str, Any], *, compact: bool = False
+) -> list[dict[str, str]]:
+    # A bible that runs past the token ceiling is cut off and thrown away, so the length is asked for
+    # in the prompt. ``compact`` is the second try after a cut-off.
+    length = (
+        "Viết NGẮN GỌN: tối đa khoảng 900 từ, mỗi mục vài câu, không giải thích thêm. "
+        if compact
+        else "Giữ toàn bộ dưới khoảng 1800 từ. "
+    )
     return _build(
         "bible",
-        f"BRIEF:\n{brief}\n\nPREMISE ĐÃ CHỌN:\n{_dump(premise)}\n\n"
+        f"BRIEF:\n{brief}\n\nPREMISE ĐÃ CHỌN:\n{_dump(premise)}\n\n{length}"
         "Viết bible truyện bằng markdown với các mục: Premise và câu hỏi lớn; Nhân vật chính "
         "(khao khát, khuyết điểm, nỗi sợ, giọng nói); Phản diện/đối trọng (có lý do hợp lý); "
         "Nhân vật phụ chủ chốt; Hệ thống tu luyện (cảnh giới, cái giá, giới hạn, quy tắc cứng); "

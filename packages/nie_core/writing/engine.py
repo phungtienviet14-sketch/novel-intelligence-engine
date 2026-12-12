@@ -51,6 +51,7 @@ MAX_REVISIONS = 2
 # whole rewritten chapter several times that. Too low a ceiling silently truncates the text.
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
+BIBLE_MAX_TOKENS = 10000  # the bible stopped at 6000 on a real run
 REVISE_MAX_TOKENS = 12000
 
 
@@ -238,6 +239,15 @@ class WritingEngine:
             return ""
 
     # -------------------------------------------------------------------- bible
+    def _bible_text(self, brief: str, premise: dict[str, Any], *, compact: bool) -> str:
+        return self.llm.complete(
+            role="writer",
+            messages=bible_messages(brief, premise, compact=compact),
+            temperature=0.8,
+            max_tokens=BIBLE_MAX_TOKENS,
+            purpose="bible",
+        ).strip()
+
     def ensure_bible(self) -> str:
         with self.sf() as session:
             project = session.get(WritingProject, self.project_id)
@@ -288,13 +298,12 @@ class WritingEngine:
             self.log("format_fallback", "Không đọc được lựa chọn premise; dùng premise đầu tiên.")
         chosen = premises[pick]
 
-        bible = self.llm.complete(
-            role="writer",
-            messages=bible_messages(brief, chosen),
-            temperature=0.8,
-            max_tokens=6000,
-            purpose="bible",
-        ).strip()
+        try:
+            bible = self._bible_text(brief, chosen, compact=False)
+        except LlmTruncated:
+            # Asked again here, not by retrying the chapter: that would pay for the premises again.
+            self.log("bible_retry", "Bible bị cắt giữa chừng; viết lại ngắn gọn hơn.")
+            bible = self._bible_text(brief, chosen, compact=True)
         if not bible:
             raise LlmFormatError("bible rỗng")
 

@@ -16,9 +16,8 @@ from pydantic import (
 )
 
 # The same values as nie_core.services.rights.BASES (a test keeps them in step).
-RightsBasis = Literal[
-    "OWN_WORK", "LICENSE", "PUBLIC_DOMAIN", "WRITTEN_PERMISSION", "RESEARCH_EXCEPTION"
-]
+# RESEARCH_EXCEPTION is not offered: a grant also covers generating chapters, which it never allows.
+RightsBasis = Literal["OWN_WORK", "LICENSE", "PUBLIC_DOMAIN", "WRITTEN_PERMISSION"]
 _LABEL = r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 # A bare host name, as the gate compares it: no scheme, port, path or wildcard.
 Hostname = Annotated[

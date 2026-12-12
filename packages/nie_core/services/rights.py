@@ -5,13 +5,19 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from nie_core.db.models import RightsGrant, WritingProject
 from nie_core.errors import NotFoundError, ValidationFailed
+from nie_core.schemas.writing import Hostname
 
-BASES = ("OWN_WORK", "LICENSE", "PUBLIC_DOMAIN", "WRITTEN_PERMISSION", "RESEARCH_EXCEPTION")
+BASES = ("OWN_WORK", "LICENSE", "PUBLIC_DOMAIN", "WRITTEN_PERMISSION")
+# A grant carries the one EXTERNAL_PROCESSING operation, which also covers generating chapters.
+# This basis never allows generation (doc 13 SEC-T04, ADR-016), so no grant can rest on it.
+REFUSED_BASES = ("RESEARCH_EXCEPTION",)
+_HOSTNAME = TypeAdapter(Hostname)
 # Bases that rest on something someone else wrote: the grant says where to find it.
 NEEDS_EVIDENCE = ("LICENSE", "WRITTEN_PERMISSION")
 
@@ -21,6 +27,16 @@ def _project(session: Session, project_id: uuid.UUID) -> WritingProject:
     if project is None:
         raise NotFoundError("Không tìm thấy truyện.")
     return project
+
+
+def _host(value: str) -> str:
+    """The bare lower-case host name the gate compares; anything else could never match."""
+    try:
+        return _HOSTNAME.validate_python(value.strip())
+    except ValidationError:
+        raise ValidationFailed(
+            f"Nhà cung cấp phải là tên máy chủ trần như api.deepseek.com, không phải {value!r}."
+        ) from None
 
 
 def grant(
@@ -35,9 +51,18 @@ def grant(
     evidence_ref: str | None = None,
 ) -> RightsGrant:
     project = _project(session, project_id)
+    if basis in REFUSED_BASES:
+        raise ValidationFailed(
+            f"Cơ sở {basis} không đủ để gửi chữ ra ngoài: nó không cho phép viết chương mới."
+        )
     if basis not in BASES:
         raise ValidationFailed(f"basis phải là một trong {', '.join(BASES)}.")
-    if not providers:
+    if expires_days is not None and expires_days < 1:
+        raise ValidationFailed(
+            "expires_days phải từ 1 trở lên; bỏ trống để quyền kéo dài đến khi thu hồi."
+        )
+    hosts = [_host(p) for p in providers]
+    if not hosts:
         raise ValidationFailed("Phải nêu ít nhất một nhà cung cấp.")
     if len(attestation.strip()) < 10:
         raise ValidationFailed("Lời xác nhận quá ngắn.")
@@ -56,17 +81,19 @@ def grant(
     if continues_a_book and basis == "OWN_WORK":
         raise ValidationFailed(
             "Truyện viết tiếp từ sách đã nạp không thể khai là tác phẩm của chính bạn; "
-            "dùng LICENSE, PUBLIC_DOMAIN, WRITTEN_PERMISSION hoặc RESEARCH_EXCEPTION."
+            "dùng LICENSE, PUBLIC_DOMAIN hoặc WRITTEN_PERMISSION."
         )
     row = RightsGrant(
         project_id=project_id,
         basis=basis,
         permitted_ops=["EXTERNAL_PROCESSING"],
-        allowed_providers=sorted(set(providers)),
+        allowed_providers=sorted(set(hosts)),
         attestation_text=attestation.strip(),
         evidence_ref=evidence or None,
         created_by=created_by,
-        expires_at=(datetime.now(UTC) + timedelta(days=expires_days)) if expires_days else None,
+        expires_at=(datetime.now(UTC) + timedelta(days=expires_days))
+        if expires_days is not None
+        else None,
     )
     session.add(row)
     session.commit()

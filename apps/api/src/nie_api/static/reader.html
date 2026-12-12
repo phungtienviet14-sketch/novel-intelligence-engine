@@ -224,7 +224,7 @@ function waitingPanel(projectId, run) {
 
 // Rights: a story leaves this machine only under a grant that names the configured provider.
 const BASIS_VI = { OWN_WORK: "Tác phẩm của tôi", LICENSE: "Có giấy phép", WRITTEN_PERMISSION: "Chủ bản quyền cho phép bằng văn bản",
-  PUBLIC_DOMAIN: "Tác phẩm đã hết bảo hộ", RESEARCH_EXCEPTION: "Ngoại lệ nghiên cứu" };
+  PUBLIC_DOMAIN: "Tác phẩm đã hết bảo hộ" };
 let provider = null, rightsKey = null;
 
 async function refreshRights(p) {
@@ -272,7 +272,7 @@ function grantForm(p) {
   const checkRow = el("label", { className: "check" }, check, el("span", { textContent: continuation ? "Tôi cam đoan điều ghi trên là đúng." : "Tôi là tác giả truyện này." }));
   const basis = el("select", { name: "basis", required: true, ariaLabel: "Cơ sở quyền" },
     el("option", { value: "", textContent: "— Bạn được phép theo cách nào? —" }),
-    ...["LICENSE", "WRITTEN_PERMISSION", "PUBLIC_DOMAIN", "RESEARCH_EXCEPTION"].map((v) => el("option", { value: v, textContent: BASIS_VI[v] })));
+    ...["LICENSE", "WRITTEN_PERMISSION", "PUBLIC_DOMAIN"].map((v) => el("option", { value: v, textContent: BASIS_VI[v] })));
   const proof = el("textarea", { name: "attestation", rows: 3, required: true, minLength: 10, maxLength: 2000, placeholder: "Ai cho phép, bằng cách nào, ngày nào" });
   const evidence = el("input", { name: "evidence", maxLength: 1000, ariaLabel: "Nơi lưu bằng chứng", placeholder: "Bằng chứng lưu ở đâu (tệp, thư, đường dẫn)" });
   basis.onchange = () => { evidence.required = basis.value === "LICENSE" || basis.value === "WRITTEN_PERMISSION"; };

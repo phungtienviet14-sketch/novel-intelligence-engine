@@ -137,6 +137,7 @@ def test_a_continuation_cannot_be_granted_as_own_work(client, engine):
     [
         {"basis": "FAIR_USE"},
         {"basis": "own_work"},
+        {"basis": "RESEARCH_EXCEPTION"},
         {"providers": []},
         {"providers": "api.deepseek.com"},
         {"providers": [""]},
@@ -309,3 +310,30 @@ def test_the_status_command_lists_every_grant(engine, test_database_url, monkeyp
     assert rights_cli.main(["status", str(pid)]) == 0
     out = capsys.readouterr().out
     assert "đã thu hồi" in out and "x.test" in out and "hop-dong.pdf" in out
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--expires-days", "0"],
+        ["--expires-days", "-3"],
+        ["--provider", "https://api.deepseek.com"],
+    ],
+)
+def test_the_command_refuses_what_could_never_match_or_never_expire(
+    engine, test_database_url, monkeypatch, extra
+):
+    pid = make_project(engine)
+    monkeypatch.setattr(rights_cli, "get_settings", lambda: llm_settings(test_database_url))
+    grant = ["grant", str(pid), "--provider", "api.deepseek.com", "--basis", "OWN_WORK"]
+    grant += ["--attest", "Tôi là tác giả của truyện này", *extra]
+    assert rights_cli.main(grant) == 1
+    assert grants(engine) == 0
+
+
+def test_the_command_stores_the_host_name_the_gate_compares(engine, test_database_url, monkeypatch):
+    pid = make_project(engine)
+    monkeypatch.setattr(rights_cli, "get_settings", lambda: llm_settings(test_database_url))
+    grant = ["grant", str(pid), "--provider", "API.DeepSeek.com", "--basis", "OWN_WORK"]
+    assert rights_cli.main([*grant, "--attest", "Tôi là tác giả của truyện này"]) == 0
+    assert allowed(engine, pid)

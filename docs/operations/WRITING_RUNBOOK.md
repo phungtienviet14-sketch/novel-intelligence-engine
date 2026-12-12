@@ -44,6 +44,10 @@ docker compose exec api python -m nie_core.rights_cli revoke <story-id>
   cannot be recalled.
 - `DELETE` and `revoke` withdraw every grant of the story. A revoked grant stays on record.
 - A continuation of an imported book cannot be granted as `OWN_WORK`.
+- `RESEARCH_EXCEPTION` is not accepted as a basis for any grant: a grant covers the one
+  `EXTERNAL_PROCESSING` operation, which includes generating chapters, and that basis never allows it.
+- `--expires-days` must be 1 or more (leave it out for a grant that lasts until revoked), and each
+  `--provider` must be a bare host name such as `api.deepseek.com`; it is stored in lower case.
 - Over the API, 403 means the request carried an `Origin` other than the API's own: use the same
   address (scheme, host and port) as the page, or a script that sends no `Origin`. 415 means the
   body was not sent as `application/json`. Behind a proxy that changes the scheme or `Host`,

@@ -240,33 +240,13 @@ class WritingEngine:
             return ""
 
     # -------------------------------------------------------------------- bible
-    def _bible_text(self, brief: str, premise: dict[str, Any], *, compact: bool) -> str:
-        return self.llm.complete(
-            role="writer",
-            messages=bible_messages(brief, premise, compact=compact),
-            temperature=0.8,
-            max_tokens=BIBLE_MAX_TOKENS,
-            purpose="bible",
-        ).strip()
-
-    def ensure_bible(self) -> str:
+    def _choose_premise(self, brief: str) -> tuple[dict[str, Any], int, str]:
+        """The premise the bible is built on. Kept as soon as it is picked: a bible that fails twice
+        must not make the next attempt pay for the premises and the pick again."""
         with self.sf() as session:
             project = session.get(WritingProject, self.project_id)
-            if project is None:
-                raise LookupError("Không tìm thấy dự án viết truyện.")
-            if project.bible_md:
-                return project.bible_md
-            brief = brief_text(project.brief_json or {})
-            continuation = project.source_revision_id is not None
-        if continuation:
-            return SourceStudy(
-                self.sf,
-                self.llm,
-                self.project_id,
-                log=self.log,
-                workers=self.read_workers,
-            ).run()
-
+            if project is not None and project.chosen_premise_json:
+                return dict(project.chosen_premise_json), -1, "đã chọn từ lần thử trước"
         data = self._json(
             role="writer",
             messages=premises_messages(brief),
@@ -298,6 +278,41 @@ class WritingEngine:
         except (LlmFormatError, ValueError, TypeError):
             self.log("format_fallback", "Không đọc được lựa chọn premise; dùng premise đầu tiên.")
         chosen = premises[pick]
+        with self.sf() as session:
+            project = session.get(WritingProject, self.project_id)
+            assert project is not None
+            project.chosen_premise_json = chosen
+            session.commit()
+        return chosen, pick, reason
+
+    def _bible_text(self, brief: str, premise: dict[str, Any], *, compact: bool) -> str:
+        return self.llm.complete(
+            role="writer",
+            messages=bible_messages(brief, premise, compact=compact),
+            temperature=0.8,
+            max_tokens=BIBLE_MAX_TOKENS,
+            purpose="bible",
+        ).strip()
+
+    def ensure_bible(self) -> str:
+        with self.sf() as session:
+            project = session.get(WritingProject, self.project_id)
+            if project is None:
+                raise LookupError("Không tìm thấy dự án viết truyện.")
+            if project.bible_md:
+                return project.bible_md
+            brief = brief_text(project.brief_json or {})
+            continuation = project.source_revision_id is not None
+        if continuation:
+            return SourceStudy(
+                self.sf,
+                self.llm,
+                self.project_id,
+                log=self.log,
+                workers=self.read_workers,
+            ).run()
+
+        chosen, pick, reason = self._choose_premise(brief)
 
         try:
             bible = self._bible_text(brief, chosen, compact=False)
@@ -316,7 +331,8 @@ class WritingEngine:
                 project.chosen_premise_json = chosen
             session.commit()
             result = project.bible_md or bible
-        self.log("premise_pick", f"Chọn premise #{pick}: {reason[:300]}")
+        if pick >= 0:
+            self.log("premise_pick", f"Chọn premise #{pick}: {reason[:300]}")
         return result
 
     def ensure_direction(self, number: int) -> None:

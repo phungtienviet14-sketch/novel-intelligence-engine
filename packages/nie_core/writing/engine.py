@@ -51,6 +51,8 @@ MAX_REVISIONS = 2
 # whole rewritten chapter several times that. Too low a ceiling silently truncates the text.
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
+EXTRACT_MAX_TOKENS = 6000  # 3000 was cut off on a 5000-word chapter
+BIBLE_MAX_TOKENS = 10000  # the bible stopped at 6000 on a real run
 REVISE_MAX_TOKENS = 12000
 
 
@@ -238,6 +240,15 @@ class WritingEngine:
             return ""
 
     # -------------------------------------------------------------------- bible
+    def _bible_text(self, brief: str, premise: dict[str, Any], *, compact: bool) -> str:
+        return self.llm.complete(
+            role="writer",
+            messages=bible_messages(brief, premise, compact=compact),
+            temperature=0.8,
+            max_tokens=BIBLE_MAX_TOKENS,
+            purpose="bible",
+        ).strip()
+
     def ensure_bible(self) -> str:
         with self.sf() as session:
             project = session.get(WritingProject, self.project_id)
@@ -288,13 +299,12 @@ class WritingEngine:
             self.log("format_fallback", "Không đọc được lựa chọn premise; dùng premise đầu tiên.")
         chosen = premises[pick]
 
-        bible = self.llm.complete(
-            role="writer",
-            messages=bible_messages(brief, chosen),
-            temperature=0.8,
-            max_tokens=6000,
-            purpose="bible",
-        ).strip()
+        try:
+            bible = self._bible_text(brief, chosen, compact=False)
+        except LlmTruncated:
+            # Asked again here, not by retrying the chapter: that would pay for the premises again.
+            self.log("bible_retry", "Bible bị cắt giữa chừng; viết lại ngắn gọn hơn.")
+            bible = self._bible_text(brief, chosen, compact=True)
         if not bible:
             raise LlmFormatError("bible rỗng")
 
@@ -542,6 +552,15 @@ class WritingEngine:
         assert best is not None
         return best, evaluations
 
+    def _extract_json(self, body: str, known: list[str], *, compact: bool) -> dict[str, Any]:
+        return self._json(
+            role="judge",
+            messages=extract_messages(body, known[-200:], compact=compact),
+            temperature=0.1,
+            max_tokens=EXTRACT_MAX_TOKENS,
+            purpose="extract",
+        )
+
     def _extract(self, number: int, best: _Best) -> dict[str, Any]:
         """What the chosen text establishes. Claims without a quote from it are dropped."""
         with self.sf() as session:
@@ -551,13 +570,12 @@ class WritingEngine:
                 for name in (p.name, *p.aliases)
             ]
         try:
-            raw = self._json(
-                role="judge",
-                messages=extract_messages(best.body, known[-200:]),
-                temperature=0.1,
-                max_tokens=3000,
-                purpose="extract",
-            )
+            try:
+                raw = self._extract_json(best.body, known, compact=False)
+            except LlmTruncated:
+                # A long chapter's quotes can overrun the ceiling: ask once for fewer, shorter ones.
+                self.log("extract_retry", "Bộ trích xuất bị cắt giữa chừng; thử lại gọn hơn.")
+                raw = self._extract_json(best.body, known, compact=True)
         except LlmFormatError:
             best.issues.append(
                 Issue("extract.schema_invalid", "Không trích được nội dung chương.", True)
@@ -592,11 +610,12 @@ class WritingEngine:
         with self.sf() as session:
             canon = store.canon_snapshot(session, self.project_id, number)
             drafts = store.scene_drafts(session, self.project_id, number)
-            # The people this chapter's plan names come first, before the recent facts.
-            notes = store.character_notes(
-                session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
-            )
-            canon = replace(canon, facts=[*notes, *canon.facts])
+            # The people this chapter's plan names come first, then their older facts, then the recent ones.
+            mentioned = json.dumps(plan, ensure_ascii=False)
+            known = store.profiles(session, self.project_id, number)
+            notes = store.character_notes(session, self.project_id, number, mentioned, known=known)
+            old_facts = store.pinned_facts(session, self.project_id, number, mentioned, known=known)
+            canon = replace(canon, facts=[*notes, *old_facts, *canon.facts])
 
         scenes: list[str] = []
         for idx in range(len(plan["scenes"])):

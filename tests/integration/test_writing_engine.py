@@ -20,7 +20,7 @@ from nie_core.db.models import (
 from nie_core.db.session import make_session_factory
 from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.mock import MockLlm, default_responder, make_prose, task_of
-from nie_core.llm.types import BudgetExceeded
+from nie_core.llm.types import BudgetExceeded, LlmTruncated
 from nie_core.writing import store
 from nie_core.writing.engine import MAX_REVISIONS, ChapterHeld, WritingEngine
 
@@ -142,6 +142,72 @@ def test_is_idempotent(engine, settings):
     assert not again.created
     assert len(env.mock.calls) == calls
     assert count(env, Chapter) == 1
+
+
+def test_a_cut_off_bible_is_asked_again_shorter_without_paying_for_the_premises_twice(
+    engine, settings
+):
+    state = {"bible": 0}
+
+    def responder(model, messages):
+        if task_of(messages) == "bible":
+            state["bible"] += 1
+            if state["bible"] == 1:
+                raise LlmTruncated("length", "# Bible chưa xong")
+            assert "NGẮN GỌN" in messages[-1]["content"]
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    bible = env.engine.ensure_bible()
+
+    assert bible and state["bible"] == 2
+    assert env.mock.tasks("premises") == 1 and env.mock.tasks("pick_premise") == 1
+    with env.sf() as s:
+        assert s.get(WritingProject, env.pid).bible_md == bible
+
+
+def test_a_bible_cut_off_twice_fails_instead_of_looping(engine, settings):
+    def responder(model, messages):
+        if task_of(messages) == "bible":
+            raise LlmTruncated("length", "# Bible chưa xong")
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    with pytest.raises(LlmTruncated):
+        env.engine.ensure_bible()
+    assert env.mock.tasks("bible") == 2
+
+
+def test_extraction_cut_off_once_is_asked_again_shorter(engine, settings):
+    state = {"n": 0}
+
+    def responder(model, messages):
+        if task_of(messages) == "extract":
+            state["n"] += 1
+            if state["n"] == 1:
+                raise LlmTruncated("length", '{"entities": [{"name": "Lan"')
+            assert "TỐI ĐA 20" in messages[-1]["content"]
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    result = env.engine.write_chapter(1)
+
+    assert state["n"] == 2
+    assert not result.flags["accepted_with_flags"]
+    assert "extract.schema_invalid" not in {i["code"] for i in result.flags["issues"]}
+
+
+def test_extraction_cut_off_twice_still_blocks_the_chapter(engine, settings):
+    def responder(model, messages):
+        if task_of(messages) == "extract":
+            raise LlmTruncated("length", "{")
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    with pytest.raises(ChapterHeld) as held:
+        env.engine.write_chapter(1)
+    assert env.mock.tasks("extract") == 2
+    assert "extract.schema_invalid" in {i["code"] for i in held.value.payload["flags"]["issues"]}
 
 
 def test_judge_uses_a_different_model_than_the_writer(engine, settings):

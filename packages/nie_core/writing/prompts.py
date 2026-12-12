@@ -82,10 +82,19 @@ def pick_messages(premises: list[dict[str, Any]]) -> list[dict[str, str]]:
     )
 
 
-def bible_messages(brief: str, premise: dict[str, Any]) -> list[dict[str, str]]:
+def bible_messages(
+    brief: str, premise: dict[str, Any], *, compact: bool = False
+) -> list[dict[str, str]]:
+    # A bible that runs past the token ceiling is cut off and thrown away, so the length is asked for
+    # in the prompt. ``compact`` is the second try after a cut-off.
+    length = (
+        "Viết NGẮN GỌN: tối đa khoảng 900 từ, mỗi mục vài câu, không giải thích thêm. "
+        if compact
+        else "Giữ toàn bộ dưới khoảng 1800 từ. "
+    )
     return _build(
         "bible",
-        f"BRIEF:\n{brief}\n\nPREMISE ĐÃ CHỌN:\n{_dump(premise)}\n\n"
+        f"BRIEF:\n{brief}\n\nPREMISE ĐÃ CHỌN:\n{_dump(premise)}\n\n{length}"
         "Viết bible truyện bằng markdown với các mục: Premise và câu hỏi lớn; Nhân vật chính "
         "(khao khát, khuyết điểm, nỗi sợ, giọng nói); Phản diện/đối trọng (có lý do hợp lý); "
         "Nhân vật phụ chủ chốt; Hệ thống tu luyện (cảnh giới, cái giá, giới hạn, quy tắc cứng); "
@@ -200,15 +209,26 @@ def check_messages(
     )
 
 
-def extract_messages(body: str, known: list[str]) -> list[dict[str, str]]:
-    """What the chapter says about people and places, each claim with the words that say it."""
+def extract_messages(body: str, known: list[str], *, compact: bool = False) -> list[dict[str, str]]:
+    """What the chapter says about people and places, each claim with the words that say it.
+
+    The answer repeats quotes, so on a long chapter it can overrun the token ceiling; ``compact`` is
+    the second try after that.
+    """
+    size = (
+        "TỐI ĐA 20 điều quan trọng nhất, mỗi câu trích tối đa 15 từ. "
+        if compact
+        else "Tối đa 40 điều, mỗi câu trích tối đa 30 từ. "
+    )
     return _build(
         "extract",
         f"NHÂN VẬT, ĐỊA DANH ĐÃ BIẾT: {_dump(known)}\n\n{TEXT_OPEN}\n{body}\n{TEXT_CLOSE}\n\n"
         "Ghi lại những gì chương trên chốt về nhân vật, địa danh, thế lực, vật phẩm. Mỗi điều kèm "
         "một câu trích NGUYÊN VĂN từ chương. predicate ngắn, ví dụ: ở, tình trạng, cảnh giới, quan "
         "hệ, sở hữu, biết (điều nhân vật vừa biết được). Cùng một người thì dùng đúng tên đã biết. "
-        'Không suy đoán. JSON: {"entities":[{"name":"","type":"CHARACTER","aliases":[]}],'
+        "Không suy đoán. "
+        + size
+        + 'JSON: {"entities":[{"name":"","type":"CHARACTER","aliases":[]}],'
         '"assertions":[{"subject":"","predicate":"","value":"","quote":""}]}. type là một trong '
         "CHARACTER, LOCATION, FACTION, ARTIFACT, CONCEPT, RULE.",
         style=False,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -46,6 +47,7 @@ from nie_core.writing.knowledge import norm
 from nie_core.writing.text import words
 
 SOURCE_TAIL_CHARS = 2500
+CANON_FACT_WINDOW = 120  # recent facts given to the model; older ones are pinned only by name
 DEFAULT_SCENE_LENGTH = "800-1200"  # words asked of the writer for one scene
 MAX_FACTS_PER_CHAPTER = 30
 MAX_THREADS_PER_CHAPTER = 10
@@ -139,7 +141,7 @@ def canon_snapshot(
     upto: int,
     *,
     max_summaries: int = 25,
-    max_facts: int = 120,
+    max_facts: int = CANON_FACT_WINDOW,
     max_threads: int = MAX_THREADS_IN_PROMPT,
 ) -> Canon:
     rows = session.execute(
@@ -151,7 +153,7 @@ def canon_snapshot(
     facts = session.scalars(
         select(CanonFact.fact)
         .where(*_clean_facts(project_id), CanonFact.source_chapter < upto)
-        .order_by(CanonFact.source_chapter.desc(), CanonFact.created_at.desc())
+        .order_by(CanonFact.source_chapter.desc(), CanonFact.created_at.desc(), CanonFact.id.desc())
         .limit(max_facts)
     ).all()
     threads = session.scalars(
@@ -911,14 +913,28 @@ def profiles(session: Session, project_id: uuid.UUID, upto: int | None = None) -
     return out
 
 
+def _named_in(name: str, haystack: str) -> bool:
+    """``name`` stands alone in ``haystack`` (both already :func:`norm`-ed).
+
+    Whole words only: a one-syllable name such as "An" must not match "ban" or "lan tỏa".
+    """
+    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", haystack) is not None
+
+
 def character_notes(
-    session: Session, project_id: uuid.UUID, upto: int, mentions: str, limit: int = 40
+    session: Session,
+    project_id: uuid.UUID,
+    upto: int,
+    mentions: str,
+    limit: int = 40,
+    *,
+    known: list[Profile] | None = None,
 ) -> list[str]:
     """The latest state of everyone named in ``mentions``, one line each, for the prompt."""
     haystack = norm(mentions)
     lines: list[str] = []
-    for profile in profiles(session, project_id, upto):
-        if not any(norm(n) in haystack for n in (profile.name, *profile.aliases)):
+    for profile in known if known is not None else profiles(session, project_id, upto):
+        if not any(_named_in(norm(n), haystack) for n in (profile.name, *profile.aliases)):
             continue
         latest = {norm(f.predicate): f for f in profile.facts}
         stated = "; ".join(
@@ -926,6 +942,49 @@ def character_notes(
         )
         lines.append(f"Hồ sơ {profile.name}: {stated}")
     return lines[:limit]
+
+
+def pinned_facts(
+    session: Session,
+    project_id: uuid.UUID,
+    upto: int,
+    mentions: str,
+    *,
+    window: int = CANON_FACT_WINDOW,
+    limit: int = 20,
+    known: list[Profile] | None = None,
+) -> list[str]:
+    """Older facts, past the recent window, that mention someone the plan names.
+
+    The recent window forgets by age; a person who has a profile and is named in this chapter's plan
+    keeps their old facts (a scar, a debt) in front of the model. Same filter and order as the window
+    (:func:`canon_snapshot`), oldest first, and each line says it is old.
+    """
+    if limit <= 0:
+        return []
+    haystack = norm(mentions)
+    names = [
+        norm(n)
+        for profile in (known if known is not None else profiles(session, project_id, upto))
+        for n in (profile.name, *profile.aliases)
+        if _named_in(norm(n), haystack)
+    ]
+    if not names:
+        return []
+    older = session.execute(
+        select(CanonFact.fact, CanonFact.source_chapter)
+        .where(*_clean_facts(project_id), CanonFact.source_chapter < upto)
+        .order_by(CanonFact.source_chapter.desc(), CanonFact.created_at.desc(), CanonFact.id.desc())
+        .offset(window)
+    ).all()
+    hits: list[tuple[str, int]] = []
+    for fact, number in older:
+        text = norm(fact)
+        if any(_named_in(n, text) for n in names):
+            hits.append((fact, number))
+            if len(hits) == limit:
+                break
+    return [f"(cũ, ch.{number}) {fact}" for fact, number in reversed(hits)]
 
 
 class MergeRefused(ValueError):

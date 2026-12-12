@@ -36,7 +36,13 @@ class Settings(BaseSettings):
 
     env: Literal["dev", "test", "prod"] = "dev"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # What the API, the worker and the CLIs connect with (the app role, when one is set up).
     database_url: str
+    # The owner connection for migrations and the role bootstrap; unset means database_url.
+    migration_database_url: str | None = None
+    # The least-privilege runtime role; without a password it is not created.
+    app_db_user: str = "nie_app"
+    app_db_password: SecretStr | None = None
     redis_url: str = "redis://127.0.0.1:6379/0"
     data_root: Path = Path("./data")
     api_cors_origins: list[str] = ["http://127.0.0.1:5173", "http://localhost:5173"]
@@ -89,6 +95,10 @@ class Settings(BaseSettings):
         return value.expanduser().resolve()
 
     @property
+    def owner_database_url(self) -> str:
+        return self.migration_database_url or self.database_url
+
+    @property
     def database_name(self) -> str | None:
         return make_url(self.database_url).database
 
@@ -120,6 +130,9 @@ class Settings(BaseSettings):
         """Settings safe to show in diagnostics (no passwords, no API key)."""
         data = self.model_dump(mode="json")
         data["database_url"] = mask_url(self.database_url)
+        if self.migration_database_url:
+            data["migration_database_url"] = mask_url(self.migration_database_url)
+        data["app_db_password"] = "[SET]" if self.app_db_password else None
         data["redis_url"] = mask_url(self.redis_url)
         data["llm_api_key"] = "[SET]" if self.llm_api_key else None
         return data

@@ -29,17 +29,18 @@ def queue(engine, pid: uuid.UUID, target: int) -> uuid.UUID:
 
 def run_row(engine, run_id) -> WritingRun:
     with make_session_factory(engine)() as s:
-        return s.get(WritingRun, run_id)
+        return s.get_one(WritingRun, run_id)
 
 
 def project_status(engine, pid) -> str:
     with make_session_factory(engine)() as s:
-        return s.get(WritingProject, pid).status
+        return s.get_one(WritingProject, pid).status
 
 
 def chapters(engine, pid) -> int:
+    stmt = select(func.count()).select_from(Chapter).where(Chapter.project_id == pid)
     with make_session_factory(engine)() as s:
-        return s.scalar(select(func.count()).select_from(Chapter).where(Chapter.project_id == pid))
+        return s.scalars(stmt).one()
 
 
 def execute(engine, settings, run_id, client, **kw):

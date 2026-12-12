@@ -71,8 +71,13 @@ services:
 
   migrate:
     <<: *app-build
-    command: ["alembic", "upgrade", "head"]
-    environment: *app-env
+    # Schema first, then the least-privilege runtime role (skipped unless it is configured).
+    command: ["sh", "-c", "alembic upgrade head && python -m nie_core.db.roles"]
+    environment:
+      <<: *app-env
+      # Set both or neither: Compose refuses a half-configured role.
+      NIE_APP_DB_USER: ${NIE_APP_DB_PASSWORD:+${NIE_APP_DB_USER:?set NIE_APP_DB_USER (nie_app) together with NIE_APP_DB_PASSWORD}}
+      NIE_APP_DB_PASSWORD: ${NIE_APP_DB_USER:+${NIE_APP_DB_PASSWORD:?set NIE_APP_DB_PASSWORD together with NIE_APP_DB_USER}}
     depends_on:
       postgres:
         condition: service_healthy
@@ -81,7 +86,10 @@ services:
   api:
     <<: *app-build
     restart: unless-stopped
-    environment: *app-env
+    environment: &runtime-env
+      <<: *app-env
+      # The app role when it is configured, otherwise the owner as before.
+      NIE_DATABASE_URL: postgresql+psycopg://${NIE_APP_DB_USER:-${POSTGRES_USER:?set POSTGRES_USER in .env}}:${NIE_APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -107,7 +115,7 @@ services:
     restart: unless-stopped
     # A stop request lets the run finish its current model call and re-queue itself.
     stop_grace_period: 90s
-    environment: *app-env
+    environment: *runtime-env
     volumes:
       - ./data:/app/data
     mem_limit: 2g

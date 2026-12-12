@@ -9,6 +9,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from nie_core.config import Settings
+from nie_core.errors import ForbiddenError, UnsupportedMediaType
 
 
 def get_settings_dep(request: Request) -> Settings:
@@ -29,3 +30,23 @@ def get_session(request: Request) -> Iterator[Session]:
         raise
     finally:
         session.close()
+
+
+def require_same_origin(request: Request) -> None:
+    """Refuse a write that a browser sends for another site.
+
+    Browsers put ``Origin`` on every cross-origin POST and DELETE (``null`` when they hide it),
+    so only pages this API serves itself and non-browser clients, which send none, get through.
+    The CORS allow list is deliberately not trusted here.
+    """
+    origin = request.headers.get("origin")
+    own = f"{request.url.scheme}://{request.headers.get('host', '')}"
+    if origin is not None and origin != own:
+        raise ForbiddenError("Yêu cầu từ trang web khác bị từ chối.")
+
+
+def require_json(request: Request) -> None:
+    """A page can send some content types across origins without asking the server first."""
+    media_type = request.headers.get("content-type", "").partition(";")[0]
+    if media_type.strip().lower() != "application/json":
+        raise UnsupportedMediaType("Chỉ nhận Content-Type: application/json.")

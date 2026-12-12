@@ -14,7 +14,7 @@ switch ($Task) {
     "down"    { docker compose down }
     "status"  { docker compose ps }
     "sync"    { uv sync }
-    "migrate" { uv run alembic upgrade head }
+    "migrate" { uv run alembic upgrade head; if ($LASTEXITCODE -eq 0) { uv run python -m nie_core.db.roles } }
     "api"     { uv run uvicorn nie_api.main:create_app --factory --host 127.0.0.1 --port 8000 --reload --reload-dir apps --reload-dir packages }
     "worker"  { uv run python -m nie_worker.main }
     "test"    { uv run pytest @Rest }

@@ -1,4 +1,5 @@
-"""Alembic environment. The URL comes from ``sqlalchemy.url`` if set, else NIE settings."""
+"""Alembic environment. The URL comes from ``sqlalchemy.url`` if set, else NIE settings
+(the owner connection: NIE_MIGRATION_DATABASE_URL, falling back to NIE_DATABASE_URL)."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    return config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    return config.get_main_option("sqlalchemy.url") or get_settings().owner_database_url
 
 
 def run_migrations_offline() -> None:

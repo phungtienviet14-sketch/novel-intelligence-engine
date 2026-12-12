@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from nie_core.config import Settings
 from nie_core.db.models import (
@@ -55,7 +56,7 @@ def make_project(engine, *, budget: float = 5.0) -> uuid.UUID:
 
 @dataclass
 class Env:
-    sf: object
+    sf: sessionmaker[Session]
     mock: MockLlm
     llm: BudgetedLlm
     engine: WritingEngine
@@ -103,7 +104,7 @@ def settings(test_database_url) -> Settings:
 
 def count(env: Env, model) -> int:
     with env.sf() as s:
-        return s.scalar(select(func.count()).select_from(model))
+        return s.scalars(select(func.count()).select_from(model)).one()
 
 
 def test_writes_one_chapter_end_to_end(engine, settings):

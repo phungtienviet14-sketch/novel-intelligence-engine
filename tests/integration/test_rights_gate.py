@@ -5,7 +5,13 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 from nie_core.config import Settings
-from nie_core.db.models import EgressEvent, WritingProject
+from nie_core.db.models import (
+    EgressEvent,
+    NovelProject,
+    NovelSource,
+    SourceRevision,
+    WritingProject,
+)
 from nie_core.errors import ValidationFailed
 from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.openai_compat import OpenAICompatClient
@@ -105,3 +111,38 @@ def test_unverified_source_cannot_claim_own_work(engine):
                 attestation="Tôi là tác giả của truyện",
                 created_by="t",
             )
+
+
+def test_continuation_marked_own_work_still_cannot_claim_it(engine):
+    """Rows written before 0005 kept data_class OWN_WORK; the source link must still count."""
+    sf = sessionmaker(engine, expire_on_commit=False)
+    with sf() as s:
+        revision = _source_revision(s)
+        p = WritingProject(slug="r3", title="R3", source_revision_id=revision.id)
+        s.add(p)
+        s.commit()
+        with pytest.raises(ValidationFailed):
+            rights.grant(
+                s,
+                p.id,
+                basis="OWN_WORK",
+                providers=["x"],
+                attestation="Tôi là tác giả của truyện",
+                created_by="t",
+            )
+
+
+def _source_revision(session):
+    novel = NovelProject(slug="n1", title="N", primary_language="vi")
+    source = NovelSource(project=novel, source_name="a.epub", source_type="translation")
+    revision = SourceRevision(
+        source=source,
+        revision_label="aaaa",
+        file_path="originals/a.epub",
+        file_sha256="a" * 64,
+        file_size_bytes=1,
+        ingestion_status="completed",
+    )
+    session.add(novel)
+    session.flush()
+    return revision

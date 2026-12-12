@@ -7,6 +7,7 @@ import re
 import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from nie_core.db.models import (
@@ -83,7 +84,11 @@ def rate_pair(session: Session, project_id: uuid.UUID, pair_id: uuid.UUID, data:
     if session.scalar(select(EvaluationRating.id).where(EvaluationRating.pair_id == pair_id)):
         raise ConflictError("Cặp này đã được chấm.")
     session.add(EvaluationRating(pair_id=pair_id, choice=data.choice, note=data.note))
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:  # a double submit: the other request rated the pair first
+        session.rollback()
+        raise ConflictError("Cặp này đã được chấm.") from None
 
 
 def study_report(session: Session, project_id: uuid.UUID) -> StudyOut:

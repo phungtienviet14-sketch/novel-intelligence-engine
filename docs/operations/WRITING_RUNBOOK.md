@@ -139,6 +139,12 @@ that failed for a reason other than the network is asked from scratch.
 restores that dump into a temporary database, checks row counts and file hashes, and drops it
 again. Run the drill about once a month. Old snapshots are never deleted by these scripts.
 
+The row counts in `manifest.json` are read right after the dump, not inside its snapshot, so
+a running `api` or `worker` can add a row in between. `backup.ps1` records `app_running` when
+either service is up, and the drill then reports a count mismatch as a warning instead of a
+failure. For an exact comparison, stop both (`docker compose stop api worker`) before the backup.
+A relative `-Destination` is resolved against the folder you run the script from.
+
 ## Where things are
 
 - Cost per role and model: `GET /api/v1/writing/projects/{id}/usage`

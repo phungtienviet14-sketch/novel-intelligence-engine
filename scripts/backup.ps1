@@ -14,9 +14,10 @@ param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "backup-common.ps1")
 $app = Split-Path -Parent $PSScriptRoot
+# Resolve a relative -Destination against where the user stands, before moving to the project.
+$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 Set-Location $app
 
-$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 if ([IO.Path]::GetPathRoot($Destination) -eq [IO.Path]::GetPathRoot($app)) {
     Write-Warning "Đích nằm cùng ổ với dự án: hỏng ổ là mất cả hai. Nên dùng ổ khác."
 }
@@ -24,10 +25,13 @@ $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $snapshot = Join-Path $Destination "snapshots" $stamp
 New-Item -ItemType Directory -Force -Path $snapshot | Out-Null
 
-$workerRunning = @(docker compose ps --status running --services) -contains "worker"
+# The worker and the api both write (chapters, approvals, rights), and the row counts are read
+# after the dump, outside its snapshot: while either runs, the counts may differ from the dump.
+$running = @(docker compose ps --status running --services)
 Assert-Exit "docker compose ps"
-if ($workerRunning) {
-    Write-Warning "Bộ viết đang chạy: bản dump vẫn nhất quán, nhưng số hàng ghi trong manifest có thể lệch."
+$appRunning = [bool]($running | Where-Object { $_ -in "worker", "api" })
+if ($appRunning) {
+    Write-Warning "Bộ viết hoặc API đang chạy: bản dump vẫn nhất quán, nhưng số hàng ghi trong manifest có thể lệch."
 }
 
 # Dump inside the container, then copy: no binary data through the PowerShell pipeline.
@@ -52,7 +56,7 @@ foreach ($folder in "originals", "artifacts") {
 [ordered]@{
     created_at     = (Get-Date).ToUniversalTime().ToString("o")
     dump_sha256    = (Get-FileHash (Join-Path $snapshot "nie.dump") -Algorithm SHA256).Hash
-    worker_running = $workerRunning
+    app_running    = $appRunning
     rows           = $counts
 } | ConvertTo-Json | Set-Content (Join-Path $snapshot "manifest.json")
 

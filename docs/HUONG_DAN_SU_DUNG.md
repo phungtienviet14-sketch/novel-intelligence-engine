@@ -153,6 +153,8 @@ Cột trái cho biết:
 
 Thấy lỗi chính tả hay câu gượng thì mở chương, bấm **Sửa chương** ở cuối, sửa rồi **Lưu**. Bản cũ vẫn được giữ. Chỉ nên sửa câu chữ: những sự kiện hệ thống đã ghi nhớ từ chương đó không đổi theo, nên nếu muốn đổi tình tiết thì bỏ chương và viết lại.
 
+Dưới chương có mục **Bản cũ của chương**: bấm một bản để xem so với bản hiện tại. Đoạn chỉ có ở bản cũ hiện đỏ gạch ngang, đoạn chỉ có ở bản hiện tại hiện xanh; đoạn giống nhau không hiện.
+
 Nút **Hồ sơ nhân vật** liệt kê những gì các chương đã nói về từng người, từng nơi, kèm câu trích trong chương. Nếu một người bị ghi thành hai mục (hai tên khác nhau), chọn **Gộp vào…** ở mục thừa. Khi viết chương mới, hồ sơ của những ai có trong dàn ý được đưa cho model. Mỗi chương tốn thêm một lượt gọi model giám khảo để lập hồ sơ.
 
 **Chọn hướng truyện.** Khi tạo truyện, tick "Cho tôi chọn hướng truyện trước khi viết"; hoặc giữa chừng bấm **Xin hướng đi mới**. Truyện sẽ dừng trước chương kế tiếp, đưa ra 3 hướng. Chọn một hướng (có thể thêm ý của bạn) và truyện viết tiếp theo hướng đó. Việc này tốn thêm một lượt gọi model. Khi viết lại chương bị giữ, bạn có thể ghi điều muốn khác đi. Trong **Hồ sơ nhân vật**, bấm **Gỡ (ghi sai)** để bỏ một điều không đúng.

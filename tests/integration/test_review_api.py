@@ -46,6 +46,11 @@ def test_reader_never_builds_html_from_data():
         assert sink not in source
 
 
+def test_reader_offers_a_diff_against_earlier_texts_of_a_chapter():
+    source = READER.read_text(encoding="utf-8")
+    assert "/revisions" in source and "paragraphDiff" in source and "Bản cũ của chương" in source
+
+
 def test_errors_carry_the_sanitised_request_id(client):
     url = f"{BASE}/projects/{uuid.uuid4()}"
     ok = client.get(url, headers={"X-Request-ID": "abc-123"})

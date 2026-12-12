@@ -122,7 +122,8 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 ### 5.3 P3c — Tri thức nhân vật và context pack
 
 > Đã làm phần đầu (2026-12-12): hồ sơ mới nhất của những ai có tên trong dàn ý được đặt lên đầu ngữ
-> cảnh; điều nhân vật "biết" chỉ là một predicate. Chưa có `knowledge_states`, `events`, `threads` kèm
+> cảnh, kèm tối đa 20 fact cũ (ngoài cửa sổ 120) có nhắc tới họ, đánh dấu "(cũ, ch.N)"; điều nhân vật "biết"
+> chỉ là một predicate. Chưa có `knowledge_states`, `events`, `threads` kèm
 > trích dẫn, context pack nhiều tầng thay cửa sổ 120 fact.
 
 1. `knowledge_states`, `events`, `threads`; mỗi mục (kể cả mở/đóng thread) có quote evidence.

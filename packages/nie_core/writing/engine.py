@@ -644,7 +644,9 @@ class WritingEngine:
                 continue
             text = self._write_scene(bible, plan, idx, canon, "\n\n".join(scenes))
             with self.sf() as session:
-                store.save_scene_draft(session, self.project_id, number, idx, text)
+                store.save_scene_draft(
+                    session, self.project_id, number, idx, text, lease=self.lease
+                )
                 session.commit()
             scenes.append(text)
 
@@ -676,6 +678,7 @@ class WritingEngine:
                 committed,
                 status="HUMAN_REVIEW" if flagged else "REVIEWING",
                 release_id=self.llm.release_id,
+                lease=self.lease,
             )
             session.commit()
         if flagged:

@@ -266,9 +266,33 @@ def scene_drafts(session: Session, project_id: uuid.UUID, number: int) -> dict[i
     return {r[0]: r[1] for r in rows}
 
 
+def _hold_lease(session: Session, lease: tuple[uuid.UUID, int]) -> str | None:
+    """Lock the run row and check this worker still owns it; returns the run's release.
+
+    A worker whose lease was taken over can no longer write: raises LeaseLost after rolling
+    back. The lock lasts until the caller commits.
+    """
+    current = session.execute(
+        select(WritingRun.lease_epoch, WritingRun.release_id)
+        .where(WritingRun.id == lease[0])
+        .with_for_update()
+    ).one_or_none()
+    if current is None or current[0] != lease[1]:
+        session.rollback()
+        raise LeaseLost()
+    return current[1]
+
+
 def save_scene_draft(
-    session: Session, project_id: uuid.UUID, number: int, index: int, text: str
+    session: Session,
+    project_id: uuid.UUID,
+    number: int,
+    index: int,
+    text: str,
+    lease: tuple[uuid.UUID, int] | None = None,
 ) -> None:
+    if lease is not None:
+        _hold_lease(session, lease)
     stmt = pg_insert(SceneDraft).values(
         project_id=project_id, chapter_number=number, scene_index=index, text=text
     )
@@ -324,8 +348,11 @@ def save_draft(
     *,
     status: str,
     release_id: str | None = None,
+    lease: tuple[uuid.UUID, int] | None = None,
 ) -> uuid.UUID:
     """Keep a reviewed chapter and its findings. Replaces any open draft. The caller commits."""
+    if lease is not None:
+        _hold_lease(session, lease)
     close_drafts(session, project_id, number, "SUPERSEDED")
     keys = ("summary", "facts", "threads_opened", "threads_closed", "knowledge")
     delta = [payload.get(k) for k in keys]
@@ -539,16 +566,8 @@ def commit_chapter(
     """
     try:
         if lease is not None:
-            # Lock the run row: a worker whose lease was taken over can no longer commit.
-            current = session.execute(
-                select(WritingRun.lease_epoch, WritingRun.release_id)
-                .where(WritingRun.id == lease[0])
-                .with_for_update()
-            ).one_or_none()
-            if current is None or current[0] != lease[1]:
-                session.rollback()
-                raise LeaseLost()
-            release_id = release_id or current[1]
+            run_release = _hold_lease(session, lease)
+            release_id = release_id or run_release
         inserted = session.execute(
             pg_insert(Chapter)
             .values(

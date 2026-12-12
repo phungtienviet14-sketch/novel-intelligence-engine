@@ -359,14 +359,30 @@ def correct_chapter(
 def chapter_revisions(
     session: Session, project_id: uuid.UUID, number: int
 ) -> list[ChapterRevisionOut]:
-    """Earlier texts of a chapter, newest first."""
+    """Earlier texts of a chapter, newest first, numbered from 1.
+
+    Revision rows are never deleted and are keyed by chapter number, so those older than the
+    chapter itself belong to one that was removed and then written again under its number.
+    """
     get_project(session, project_id)
     rows = session.scalars(
         select(ChapterRevision)
-        .where(ChapterRevision.project_id == project_id, ChapterRevision.chapter_number == number)
+        .join(
+            Chapter,
+            (Chapter.project_id == ChapterRevision.project_id)
+            & (Chapter.number == ChapterRevision.chapter_number),
+        )
+        .where(
+            ChapterRevision.project_id == project_id,
+            ChapterRevision.chapter_number == number,
+            ChapterRevision.created_at > Chapter.created_at,
+        )
         .order_by(ChapterRevision.revision.desc())
-    )
-    return [ChapterRevisionOut.model_validate(row) for row in rows]
+    ).all()
+    return [
+        ChapterRevisionOut.model_validate(row).model_copy(update={"revision": len(rows) - i})
+        for i, row in enumerate(rows)
+    ]
 
 
 def canon_commits(session: Session, project_id: uuid.UUID) -> list[CanonCommitOut]:

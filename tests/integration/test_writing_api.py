@@ -142,6 +142,42 @@ def test_a_correction_keeps_the_earlier_text(client, engine):
     assert client.put(url.replace("/1", "/9"), json={"body": "x"}).status_code == 404
 
 
+def test_earlier_texts_of_a_removed_chapter_do_not_follow_its_number(client, engine):
+    pid = make_project(engine)
+
+    def commit(body):
+        with make_session_factory(engine)() as s:
+            store.commit_chapter(
+                s,
+                project_id=pid,
+                number=1,
+                title="Một",
+                body=body,
+                summary="x",
+                facts=[],
+                threads_opened=[],
+                threads_closed=[],
+                flags={},
+            )
+
+    url = f"/api/v1/writing/projects/{pid}/chapters/1"
+
+    def earlier_texts():
+        return [(r["revision"], r["body"]) for r in client.get(f"{url}/revisions").json()]
+
+    commit("Bản đầu của chương bỏ.")
+    assert client.put(url, json={"body": "Sửa chương sẽ bỏ."}).status_code == 200
+    assert client.delete(url).status_code == 204
+    assert earlier_texts() == []
+
+    commit("Chương viết lại.")
+    assert earlier_texts() == []
+    assert client.put(url, json={"body": "Chương viết lại, đã sửa."}).status_code == 200
+    assert earlier_texts() == [(1, "Chương viết lại.")]
+    assert client.put(url, json={"body": "Sửa thêm lần nữa."}).status_code == 200
+    assert earlier_texts() == [(2, "Chương viết lại, đã sửa."), (1, "Chương viết lại.")]
+
+
 def test_every_canon_change_is_a_commit_that_says_who_approved_it(client, engine):
     pid = make_project(engine)
     with make_session_factory(engine)() as s:

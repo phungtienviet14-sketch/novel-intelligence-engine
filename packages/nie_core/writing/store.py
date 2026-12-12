@@ -10,12 +10,15 @@ import hashlib
 import json
 import re
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from itertools import count
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, case, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, case, delete, exists, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from nie_core.db.models import (
     Approval,
@@ -601,7 +604,8 @@ def commit_chapter(
                 .values(closed_chapter=number)
             )
         if draft_id is not None:
-            draft = session.get(Draft, draft_id, with_for_update=True)
+            # populate_existing: a draft the caller already loaded must show what the lock waited for
+            draft = session.get(Draft, draft_id, with_for_update=True, populate_existing=True)
             if draft is None or draft.status not in ("REVIEWING", "HUMAN_REVIEW"):
                 raise ReviewBlocked("bản nháp không còn mở")
             if draft.draft_sha256 != _sha(title[:300], body):
@@ -778,16 +782,57 @@ def _merge_targets(session: Session, project_id: uuid.UUID) -> dict[uuid.UUID, u
 
 
 def _resolve(entity_id: uuid.UUID, merges: dict[uuid.UUID, uuid.UUID]) -> uuid.UUID:
-    while entity_id in merges:  # merge_entities refuses cycles
+    seen = {entity_id}
+    while entity_id in merges:
         entity_id = merges[entity_id]
+        if entity_id in seen:  # merge_entities refuses loops; a stored one must not hang a reader
+            break
+        seen.add(entity_id)
     return entity_id
+
+
+def _rejected_commits(project_id: uuid.UUID) -> Select[uuid.UUID]:
+    """Commits of a chapter that was rejected since: what they added is no longer canon.
+
+    A rejection is a RETCON commit for the chapter number, later in the branch than the commit
+    that added the rows. A chapter written again under that number commits after the RETCON.
+    """
+    added = aliased(CanonCommit)
+    retcon = aliased(CanonCommit)
+    return (
+        select(added.id)
+        .where(added.project_id == project_id, added.chapter_number.is_not(None))
+        .where(
+            exists().where(
+                retcon.project_id == added.project_id,
+                retcon.kind == "RETCON",
+                retcon.chapter_number == added.chapter_number,
+                retcon.seq > added.seq,
+            )
+        )
+    )
+
+
+def _stamps(session: Session) -> Iterator[datetime]:
+    """Strictly increasing times for rows written in one transaction.
+
+    ``created_at`` defaults to the transaction's start, so rows of one chapter would tie and
+    their order would be left to the sort.
+    """
+    base = session.scalar(select(func.clock_timestamp()))
+    assert base is not None
+    for i in count():
+        yield base + timedelta(microseconds=i)
 
 
 def _alias_index(session: Session, project_id: uuid.UUID) -> dict[str, uuid.UUID]:
     merges = _merge_targets(session, project_id)
     rows = session.execute(
         select(EntityAlias.alias_norm, EntityAlias.entity_id)
-        .where(EntityAlias.project_id == project_id)
+        .where(
+            EntityAlias.project_id == project_id,
+            EntityAlias.added_commit_id.not_in(_rejected_commits(project_id)),
+        )
         .order_by(EntityAlias.created_at)
     )
     index: dict[str, uuid.UUID] = {}
@@ -805,6 +850,7 @@ def _insert_knowledge(
 ) -> None:
     """Add what a verified delta says. Names already known keep their entity."""
     index = _alias_index(session, project_id)
+    stamps = _stamps(session)
     owner = {"project_id": project_id, "added_commit_id": commit_id}
     for item in knowledge.get("entities") or []:
         names = [item["name"], *item.get("aliases", [])]
@@ -812,7 +858,15 @@ def _insert_knowledge(
         display = entity_id is None
         if entity_id is None:
             entity_id = uuid.uuid4()
-            session.add(Entity(id=entity_id, type=item["type"], chapter_number=number, **owner))
+            session.add(
+                Entity(
+                    id=entity_id,
+                    type=item["type"],
+                    chapter_number=number,
+                    created_at=next(stamps),
+                    **owner,
+                )
+            )
             session.flush()
         for name in names:
             if norm(name) not in index:
@@ -823,27 +877,35 @@ def _insert_knowledge(
                         alias=name,
                         alias_norm=norm(name),
                         is_display=display,
+                        created_at=next(stamps),
                         **owner,
                     )
                 )
                 display = False
     session.flush()
-    live = {
-        (row.entity_id, norm(row.predicate), norm(row.value))
-        for row in session.scalars(
-            select(Assertion).where(
-                Assertion.project_id == project_id, Assertion.retracted_commit_id.is_(None)
-            )
+    # What each entity says now, as the profile shows it: the value last stated before this
+    # chapter. A state that returns to an older value is news; the same value again is not.
+    merges = _merge_targets(session, project_id)
+    latest: dict[tuple[uuid.UUID, str], str] = {}
+    for row in session.scalars(
+        select(Assertion)
+        .where(
+            Assertion.project_id == project_id,
+            Assertion.retracted_commit_id.is_(None),
+            Assertion.chapter_number < number,
+            Assertion.chapter_number.not_in(_flagged_chapters(project_id)),
         )
-    }
+        .order_by(Assertion.chapter_number, Assertion.created_at)
+    ):
+        latest[(_resolve(row.entity_id, merges), norm(row.predicate))] = norm(row.value)
     for item in knowledge.get("assertions") or []:
         entity_id = index.get(norm(item["subject"]))
         if entity_id is None:
             continue
-        key = (entity_id, norm(item["predicate"]), norm(item["value"]))
-        if key in live:
+        key = (entity_id, norm(item["predicate"]))
+        if latest.get(key) == norm(item["value"]):
             continue
-        live.add(key)
+        latest[key] = norm(item["value"])
         assertion_id = uuid.uuid4()
         session.add(
             Assertion(
@@ -852,6 +914,7 @@ def _insert_knowledge(
                 predicate=item["predicate"],
                 value=item["value"],
                 chapter_number=number,
+                created_at=next(stamps),
                 **owner,
             )
         )
@@ -887,7 +950,10 @@ def profiles(session: Session, project_id: uuid.UUID, upto: int | None = None) -
     names: dict[uuid.UUID, list[tuple[bool, str]]] = {}
     for alias in session.scalars(
         select(EntityAlias)
-        .where(EntityAlias.project_id == project_id)
+        .where(
+            EntityAlias.project_id == project_id,
+            EntityAlias.added_commit_id.not_in(_rejected_commits(project_id)),
+        )
         .order_by(EntityAlias.created_at)
     ):
         target = _resolve(alias.entity_id, merges)
@@ -995,6 +1061,12 @@ def merge_entities(
     session: Session, project_id: uuid.UUID, from_id: uuid.UUID, into_id: uuid.UUID
 ) -> None:
     """The owner says two entries are one. The caller commits."""
+    # Lock the branch first: a merge made at the same moment is then seen below, not raced.
+    session.execute(
+        select(CanonBranch.id)
+        .where(CanonBranch.project_id == project_id, CanonBranch.name == "main")
+        .with_for_update()
+    ).first()
     found = set(
         session.scalars(
             select(Entity.id).where(

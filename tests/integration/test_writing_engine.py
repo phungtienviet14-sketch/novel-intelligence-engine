@@ -294,7 +294,7 @@ def test_garbage_chapter_judge_blocks_the_chapter(engine, settings):
 
 @pytest.mark.parametrize(
     "reply",
-    ['{}', '{"note": "ok"}', '{"contradictions": "không có"}', '{"contradictions": null}'],
+    ["{}", '{"note": "ok"}', '{"contradictions": "không có"}', '{"contradictions": null}'],
 )
 def test_a_judge_reply_of_the_wrong_shape_is_a_failed_review_not_a_pass(engine, settings, reply):
     def responder(model, messages):

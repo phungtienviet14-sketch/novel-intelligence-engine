@@ -176,6 +176,11 @@ def test_a_bible_cut_off_twice_fails_instead_of_looping(engine, settings):
     with pytest.raises(LlmTruncated):
         env.engine.ensure_bible()
     assert env.mock.tasks("bible") == 2
+    # the chosen premise was kept: asking again does not pay for the premises or the pick again
+    with pytest.raises(LlmTruncated):
+        env.engine.ensure_bible()
+    assert env.mock.tasks("premises") == 1 and env.mock.tasks("pick_premise") == 1
+    assert env.mock.tasks("bible") == 4
 
 
 def test_extraction_cut_off_once_is_asked_again_shorter(engine, settings):

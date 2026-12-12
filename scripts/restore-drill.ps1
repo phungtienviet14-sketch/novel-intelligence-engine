@@ -43,7 +43,9 @@ try {
     foreach ($table in $manifest.rows.Keys) {
         if ($restored[$table] -ne $manifest.rows[$table]) {
             $line = "bảng ${table}: manifest $($manifest.rows[$table]), khôi phục $($restored[$table])"
-            if ($manifest.worker_running) { Write-Warning $line } else { $problems += $line }
+            # Counts are taken outside the dump's snapshot: a running app may have written in between.
+            # Manifests made before app_running existed recorded only worker_running.
+            if ($manifest.app_running -or $manifest.worker_running) { Write-Warning $line } else { $problems += $line }
         }
     }
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 import re
 import uuid
+from collections.abc import Sequence
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -86,18 +87,11 @@ def rate_pair(session: Session, project_id: uuid.UUID, pair_id: uuid.UUID, data:
     session.commit()
 
 
-def study_report(session: Session, project_id: uuid.UUID) -> StudyOut:
-    get_project(session, project_id)
-    rated = session.execute(
-        select(EvaluationPair, EvaluationRating.choice)
-        .join(EvaluationRating, EvaluationRating.pair_id == EvaluationPair.id)
-        .where(EvaluationPair.project_id == project_id)
-    ).all()
-    waiting = session.scalar(select(func.count()).where(*_unrated(project_id)))
-    groups: dict[tuple[str, str], list[str]] = {}
-    firsts = 0
+def _study_rows(rated: Sequence[tuple[EvaluationPair, str]]) -> tuple[list[StudyRow], list[int]]:
+    """One row per pair of arms, whichever way round the pairs were entered, and the number of
+    distinct cases behind each row."""
+    groups: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for pair, choice in rated:
-        firsts += choice == "FIRST"
         if choice == "TIE":
             winner = ""
         else:
@@ -105,14 +99,21 @@ def study_report(session: Session, project_id: uuid.UUID) -> StudyOut:
                 (pair.arm_a, pair.arm_b) if pair.first_shown == "A" else (pair.arm_b, pair.arm_a)
             )
             winner = shown[0] if choice == "FIRST" else shown[1]
-        groups.setdefault((pair.arm_a, pair.arm_b), []).append(winner)
-    rows = []
-    for (arm_a, arm_b), winners in sorted(groups.items()):
+        arms = (min(pair.arm_a, pair.arm_b), max(pair.arm_a, pair.arm_b))
+        groups.setdefault(arms, []).append((pair.case_label, winner))
+    rows: list[StudyRow] = []
+    cases: list[int] = []
+    for (arm_a, arm_b), judged in sorted(groups.items()):
+        winners = [w for _, w in judged]
         wins, losses, ties = winners.count(arm_b), winners.count(arm_a), winners.count("")
-        n = len(winners)
-        # one reader, one verdict per case: each case is its own cluster
-        scores = [[1.0 if w == arm_b else 0.0 if w == arm_a else 0.5] for w in winners]
-        low, high = stats.widest(stats.wilson(wins + 0.5 * ties, n), stats.bootstrap(scores))
+        # one case judged several times is one cluster: its judgements are not independent
+        clusters: dict[str, list[float]] = {}
+        for label, w in judged:
+            clusters.setdefault(label, []).append(1.0 if w == arm_b else 0.0 if w == arm_a else 0.5)
+        low, high = stats.widest(
+            stats.wilson(wins + 0.5 * ties, len(winners)), stats.bootstrap(list(clusters.values()))
+        )
+        cases.append(len(clusters))
         rows.append(
             StudyRow(
                 arm=arm_b,
@@ -125,17 +126,34 @@ def study_report(session: Session, project_id: uuid.UUID) -> StudyOut:
                 high=round(high, 3),
             )
         )
-    small = not rows or any(r.wins + r.losses + r.ties < SMALL_SAMPLE for r in rows)
+    return rows, cases
+
+
+def study_report(session: Session, project_id: uuid.UUID) -> StudyOut:
+    get_project(session, project_id)
+    rated = session.execute(
+        select(EvaluationPair, EvaluationRating.choice)
+        .join(EvaluationRating, EvaluationRating.pair_id == EvaluationPair.id)
+        .where(EvaluationPair.project_id == project_id)
+    ).all()
+    waiting = int(session.scalar(select(func.count()).where(*_unrated(project_id))) or 0)
+    firsts = sum(choice == "FIRST" for _, choice in rated)
+    # Arm names and win counts shown while pairs are still waiting would tell the rater which
+    # arm the text just picked came from: the comparison stops being blind.
+    rows, cases = _study_rows(rated) if waiting == 0 else ([], [])
+    small = not rows or min(cases) < SMALL_SAMPLE
+    if waiting:
+        note = f"Còn {waiting} cặp chưa chấm: kết quả theo từng nhóm chỉ hiện khi chấm xong, để việc chấm vẫn mù."
+    elif small:
+        note = f"Dưới {SMALL_SAMPLE} tình huống mỗi nhóm thì khoảng tin cậy rất rộng: chưa kết luận được gì."
+    else:
+        note = "Khoảng đã chọn là khoảng rộng hơn của hai cách tính."
     return StudyOut(
         rated=len(rated),
-        waiting=int(waiting or 0),
+        waiting=waiting,
         first_position_share=firsts / len(rated) if rated else None,
         rows=rows,
-        note=(
-            f"Dưới {SMALL_SAMPLE} lượt chấm mỗi nhóm thì khoảng tin cậy rất rộng: chưa kết luận được gì."
-            if small
-            else "Khoảng đã chọn là khoảng rộng hơn của hai cách tính."
-        ),
+        note=note,
     )
 
 
@@ -147,14 +165,24 @@ def quality_report(session: Session, project_id: uuid.UUID) -> QualityOut:
     """What the ledger and the review findings already say, with no extra model calls."""
     get_project(session, project_id)
     chapters = _count(session, Chapter.project_id == project_id)
-    drafts = _count(session, Draft.project_id == project_id)
-    blocked = int(
-        session.scalar(
-            select(func.count(func.distinct(Finding.draft_id)))
-            .join(Draft, Draft.id == Finding.draft_id)
-            .where(Draft.project_id == project_id, Finding.severity == "BLOCKER")
+    # First pass: the first draft of each chapter. Rewrites, superseded and rejected drafts
+    # are later passes and would dilute the rate.
+    first: dict[int, uuid.UUID] = {}
+    for draft_id, number in session.execute(
+        select(Draft.id, Draft.chapter_number)
+        .where(Draft.project_id == project_id)
+        .order_by(Draft.created_at, Draft.id)
+    ):
+        first.setdefault(number, draft_id)
+    drafts = len(first)
+    blocked = len(
+        set(
+            session.scalars(
+                select(Finding.draft_id).where(
+                    Finding.draft_id.in_(list(first.values())), Finding.severity == "BLOCKER"
+                )
+            )
         )
-        or 0
     )
     held = _count(session, Draft.project_id == project_id, Draft.status == "HUMAN_REVIEW")
     dropped = 0
@@ -167,17 +195,23 @@ def quality_report(session: Session, project_id: uuid.UUID) -> QualityOut:
         dropped += int(found.group(1)) if found else 0
     rows = session.execute(
         select(
+            ModelInvocation.call_id,
             ModelInvocation.status,
             ModelInvocation.cost_usd,
             ModelInvocation.latency_ms,
             ModelInvocation.attempt_no,
         ).where(ModelInvocation.project_id == project_id)
     ).all()
-    spent = sum(float(cost or 0) for _, cost, _, _ in rows)
-    latencies = [float(ms) for status, _, ms, _ in rows if status == "OK" and ms is not None]
-    retried = sum(
-        1 for status, _, _, attempt in rows if attempt > 1 or status in ("ERROR", "OUTCOME_UNKNOWN")
-    )
+    spent = sum(float(cost or 0) for _, _, cost, _, _ in rows)
+    latencies = [float(ms) for _, status, _, ms, _ in rows if status == "OK" and ms is not None]
+    # The ledger has one row per attempt. A call is retried if it needed more than one attempt;
+    # a call with no settled attempt yet (RESERVED only) is still in flight and not counted.
+    settled = {call for call, status, _, _, _ in rows if status != "RESERVED"}
+    attempts: dict[uuid.UUID, int] = {}
+    for call, _, _, _, attempt in rows:
+        if call in settled:
+            attempts[call] = max(attempts.get(call, 0), attempt)
+    retried = sum(1 for n in attempts.values() if n > 1)
     return QualityOut(
         chapters_written=chapters,
         drafts=drafts,
@@ -187,6 +221,6 @@ def quality_report(session: Session, project_id: uuid.UUID) -> QualityOut:
         unsupported_claims_dropped=dropped,
         cost_per_chapter_usd=round(spent / chapters, 6) if chapters else None,
         latency_p95_ms=stats.percentile(latencies, 95),
-        retry_rate=retried / len(rows) if rows else None,
-        calls=len(rows),
+        retry_rate=retried / len(settled) if settled else None,
+        calls=len(settled),
     )

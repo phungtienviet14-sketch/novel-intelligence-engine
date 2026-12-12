@@ -146,7 +146,15 @@ def test_one_call_sends_one_request_and_says_whether_it_may_be_billed(code, bill
     assert KEY not in str(info.value)
 
 
-@pytest.mark.parametrize("failure,billed", [(httpx.ConnectError, False), (httpx.ReadTimeout, True)])
+@pytest.mark.parametrize(
+    "failure,billed",
+    [
+        (httpx.ConnectError, False),
+        (httpx.UnsupportedProtocol, False),
+        (httpx.InvalidURL, False),
+        (httpx.ReadTimeout, True),
+    ],
+)
 def test_network_errors_say_whether_the_request_left(failure, billed):
     def boom(request):
         raise failure("x")
@@ -154,6 +162,14 @@ def test_network_errors_say_whether_the_request_left(failure, billed):
     with pytest.raises(LlmTransientError) as info:
         make_client(boom).complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
     assert info.value.may_be_billed is billed
+
+
+def test_a_base_url_without_a_scheme_is_never_billed():
+    """httpx refuses it before sending anything; the ledger must not charge the worst case."""
+    client = OpenAICompatClient("api.deepseek.com", KEY, sleep=lambda _s: None)
+    with pytest.raises(LlmTransientError) as info:
+        client.complete(model="m", messages=MESSAGES, temperature=0.1, max_tokens=5)
+    assert info.value.may_be_billed is False
 
 
 def test_a_malformed_success_may_be_billed():

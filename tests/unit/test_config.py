@@ -80,3 +80,16 @@ def test_redacted_settings_hide_the_owner_url_and_the_app_password():
         ).redacted()
     )
     assert "ow456" not in dumped and "app789" not in dumped
+
+
+@pytest.mark.parametrize(
+    "url", ["api.deepseek.com", "", "ftp://api.deepseek.com", "https://", "https:///v1", "//x.test"]
+)
+def test_a_base_url_without_scheme_or_host_is_refused(url):
+    with pytest.raises(ValidationError):
+        make(llm_base_url=url)
+
+
+def test_a_base_url_with_a_scheme_and_host_is_kept():
+    assert make(llm_base_url="https://api.test/v1").llm_base_url == "https://api.test/v1"
+    assert make(llm_base_url="http://localhost:8080").llm_base_url == "http://localhost:8080"

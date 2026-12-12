@@ -159,7 +159,7 @@ Nút **Hồ sơ nhân vật** liệt kê những gì các chương đã nói v�
 
 **Chọn hướng truyện.** Khi tạo truyện, tick "Cho tôi chọn hướng truyện trước khi viết"; hoặc giữa chừng bấm **Xin hướng đi mới**. Truyện sẽ dừng trước chương kế tiếp, đưa ra 3 hướng. Chọn một hướng (có thể thêm ý của bạn) và truyện viết tiếp theo hướng đó. Việc này tốn thêm một lượt gọi model. Khi viết lại chương bị giữ, bạn có thể ghi điều muốn khác đi. Trong **Hồ sơ nhân vật**, bấm **Gỡ (ghi sai)** để bỏ một điều không đúng.
 
-**Chấm so sánh mù và số liệu chất lượng.** Nút **Chấm so sánh mù** cho bạn đọc hai bản không có nhãn, ở thứ tự ngẫu nhiên, rồi chọn bản hay hơn. Muốn so sánh hai cách viết, tạo cặp bằng POST `/api/v1/writing/projects/<id>/study/pairs` (case_label, arm_a, arm_b, text_a, text_b). Dưới 30 lượt chấm mỗi nhóm thì trang tự ghi rằng chưa kết luận được. Cùng trang có số liệu đọc từ sổ chi phí, không tốn thêm tiền.
+**Chấm so sánh mù và số liệu chất lượng.** Nút **Chấm so sánh mù** cho bạn đọc hai bản không có nhãn, ở thứ tự ngẫu nhiên, rồi chọn bản hay hơn. Muốn so sánh hai cách viết, tạo cặp bằng POST `/api/v1/writing/projects/<id>/study/pairs` (case_label, arm_a, arm_b, text_a, text_b). Các cặp cùng `case_label` được tính là một tình huống. Kết quả theo từng nhóm chỉ hiện khi không còn cặp nào chờ chấm; dưới 30 tình huống mỗi nhóm thì trang tự ghi rằng chưa kết luận được. Cùng trang có số liệu đọc từ sổ chi phí, không tốn thêm tiền.
 
 ## 7. Chương có cờ ⚑
 

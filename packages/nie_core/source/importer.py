@@ -103,7 +103,7 @@ def create_continuation(
     read_budget_usd: float | None = None,
     dry_run: bool = False,
 ) -> WritingProject:
-    """A Writing Project that starts after the last chapter of the book. Reused by title."""
+    """A Writing Project that starts after the last chapter of the book. Reused by title and mode."""
     last = session.scalar(
         select(func.max(SourceChapter.number)).where(SourceChapter.revision_id == revision_id)
     )
@@ -111,7 +111,10 @@ def create_continuation(
         raise NotFoundError("Chưa nạp truyện gốc này.")
     existing = session.scalar(
         select(WritingProject).where(
-            WritingProject.source_revision_id == revision_id, WritingProject.title == title
+            WritingProject.source_revision_id == revision_id,
+            WritingProject.title == title,
+            # A dry run under the mock provider must not be handed back for a real one.
+            WritingProject.is_dry_run == dry_run,
         )
     )
     if existing is not None:

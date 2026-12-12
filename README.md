@@ -13,7 +13,7 @@ Vietnamese user guide with screenshots: [`docs/HUONG_DAN_SU_DUNG.md`](docs/HUONG
 3. Open <http://127.0.0.1:8000/reader>, create a story and note its id.
 4. Record your right to send that story to the provider (default is deny, nothing leaves the machine without it). The reader page has a rights panel for this; the API (see [Rights grants](#rights-grants)) and the CLI do the same:
    `docker compose exec api python -m nie_core.rights_cli grant <story-id> --provider api.deepseek.com --basis OWN_WORK --attest "I am the author of this story"`.
-   A continuation of an imported book cannot claim `OWN_WORK`; use `LICENSE`, `PUBLIC_DOMAIN`, `WRITTEN_PERMISSION` or `RESEARCH_EXCEPTION`. `LICENSE` and `WRITTEN_PERMISSION` also need `--evidence` (where the proof is kept). List grants with `... rights_cli status <story-id>`, withdraw them with `... rights_cli revoke <story-id>`.
+   A continuation of an imported book cannot claim `OWN_WORK`; use `LICENSE`, `PUBLIC_DOMAIN` or `WRITTEN_PERMISSION`. `RESEARCH_EXCEPTION` is not accepted for any grant: a grant also covers writing new chapters, which that basis never allows. `LICENSE` and `WRITTEN_PERMISSION` also need `--evidence` (where the proof is kept). List grants with `... rights_cli status <story-id>`, withdraw them with `... rights_cli revoke <story-id>`.
 5. Enter a chapter number and press run.
 
 Code gates and a judge model check each chapter. A chapter that still fails after 2 rewrites (or whose judge never answers) is **not** added to the story: the run waits for your decision (`POST /writing/projects/{id}/runs/held` with `accept` or `rewrite`, or cancel). The latest chapter can be removed again with `DELETE /writing/projects/{id}/chapters/{n}`; its facts and threads are rolled back. Details: `docs/operations/WRITING_RUNBOOK.md`, `docs/adr/ADR-012-automatic-gates-and-budget.md`. Use `NIE_LLM_PROVIDER=mock` for a free dry run. Analysis of existing novels (ingestion, extraction) is postponed.
@@ -40,7 +40,7 @@ Invoke-RestMethod $url              # list
 Invoke-RestMethod $url -Method Delete
 ```
 
-`POST` fields (anything else is refused): `basis` (one of the five above), `providers` (1 to 10 bare host names, without scheme, port or path), `attestation` (at least 10 non-blank characters, at most 2000), `evidence_ref` (required for `LICENSE` and `WRITTEN_PERMISSION`: a file name, mail or link where the proof is kept) and optionally `expires_days` (1 to 3650; omit it for a grant that lasts until revoked). Grants made this way are recorded as created by `api`.
+`POST` fields (anything else is refused): `basis` (`OWN_WORK`, `LICENSE`, `PUBLIC_DOMAIN` or `WRITTEN_PERMISSION`), `providers` (1 to 10 bare host names, without scheme, port or path), `attestation` (at least 10 non-blank characters, at most 2000), `evidence_ref` (required for `LICENSE` and `WRITTEN_PERMISSION`: a file name, mail or link where the proof is kept) and optionally `expires_days` (1 to 3650; omit it for a grant that lasts until revoked). Grants made this way are recorded as created by `api`.
 
 The API has no login. To keep a web page you visit from granting or revoking through your browser, `POST` and `DELETE` answer 403 to any `Origin` other than the API's own (the entries of `NIE_API_CORS_ORIGINS` are not accepted here either), and `POST` answers 415 unless the body is `application/json`. Scripts send no `Origin` and are unaffected. These checks do not stop other programs on your machine.
 

@@ -15,7 +15,13 @@ from nie_core.llm.types import LlmFatalError, LlmResult, LlmTransientError, clea
 
 _REFUSED = {408, 409, 425, 429}  # retryable, and turned away before the model ran
 # httpx raises these before a byte of the request is sent
-_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_NEVER_SENT = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.UnsupportedProtocol,
+    httpx.InvalidURL,
+)
 _FATAL_HINT = {
     400: "yêu cầu không hợp lệ",
     401: "khóa API không hợp lệ",
@@ -68,7 +74,7 @@ class OpenAICompatClient:
 
         try:
             response = self._http.post(self._url, json=body, headers=headers)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise LlmTransientError(
                 type(exc).__name__, may_be_billed=not isinstance(exc, _NEVER_SENT)
             ) from None

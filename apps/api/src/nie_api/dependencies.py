@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 from nie_core.config import Settings
 from nie_core.errors import ForbiddenError, UnsupportedMediaType
 
+_READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
 
 def get_settings_dep(request: Request) -> Settings:
     return request.app.state.settings
@@ -43,6 +45,15 @@ def require_same_origin(request: Request) -> None:
     own = f"{request.url.scheme}://{request.headers.get('host', '')}"
     if origin is not None and origin != own:
         raise ForbiddenError("Yêu cầu từ trang web khác bị từ chối.")
+
+
+def require_same_origin_for_writes(request: Request) -> None:
+    """Router-level guard: every method that can change state gets the origin check.
+
+    Declared once on each router, so a route added later cannot forget it.
+    """
+    if request.method not in _READ_ONLY_METHODS:
+        require_same_origin(request)
 
 
 def require_json(request: Request) -> None:

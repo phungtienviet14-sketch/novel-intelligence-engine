@@ -107,7 +107,7 @@ Invoke-RestMethod $quyen -Method Post -ContentType "application/json; charset=ut
 
 | Mục | Điền gì |
 |---|---|
-| `basis` | `OWN_WORK` (truyện của bạn), `LICENSE` (có giấy phép), `PUBLIC_DOMAIN` (đã thuộc về công chúng), `WRITTEN_PERMISSION` (được cho phép bằng văn bản), `RESEARCH_EXCEPTION` (ngoại lệ cho nghiên cứu). Truyện viết tiếp từ sách đã nạp **không** được chọn `OWN_WORK` |
+| `basis` | `OWN_WORK` (truyện của bạn), `LICENSE` (có giấy phép), `PUBLIC_DOMAIN` (đã thuộc về công chúng), `WRITTEN_PERMISSION` (được cho phép bằng văn bản). `RESEARCH_EXCEPTION` (ngoại lệ nghiên cứu) không được nhận vì quyền này cũng cho phép viết chương mới. Truyện viết tiếp từ sách đã nạp **không** được chọn `OWN_WORK` |
 | `providers` | Tên máy chủ trong `NIE_LLM_BASE_URL`, không kèm `https://` hay đường dẫn. Mặc định `api.deepseek.com` |
 | `attestation` | Lời xác nhận của bạn, ít nhất 10 ký tự không tính khoảng trắng |
 | `evidence_ref` | Bắt buộc với `LICENSE` và `WRITTEN_PERMISSION`: tên tệp, thư hoặc đường dẫn nơi lưu bằng chứng |

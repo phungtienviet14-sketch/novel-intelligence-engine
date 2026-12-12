@@ -198,6 +198,18 @@ def test_import_is_once_per_file_and_keeps_a_copy(engine, settings, tmp_path):
     assert len(list(settings.originals_dir.glob("*.epub"))) == 1
 
 
+def test_a_dry_run_and_a_real_continuation_are_separate_stories(engine, settings, tmp_path):
+    """The same book and title under another provider must not hand back the old dry-run story."""
+    path = book(tmp_path / "hai.epub", 12)
+    with make_session_factory(engine)() as session:
+        revision_id, _ = import_epub(session, settings, path)
+        dry = create_continuation(session, revision_id, "Tiếp", dry_run=True)
+        real = create_continuation(session, revision_id, "Tiếp", dry_run=False)
+        assert dry.is_dry_run and not real.is_dry_run and dry.id != real.id
+        assert create_continuation(session, revision_id, "Tiếp", dry_run=True).id == dry.id
+        assert create_continuation(session, revision_id, "Tiếp", dry_run=False).id == real.id
+
+
 # ---- study and write ----------------------------------------------------------------
 def test_study_builds_canon_and_writes_the_next_chapter(engine, settings, tmp_path):
     project = continuation(engine, settings, book(tmp_path / "t.epub", 60))

@@ -277,3 +277,19 @@ def test_a_legacy_flagged_chapter_counts_once_the_owner_acknowledges_it(client, 
     assert _canon_facts(engine, pid) == ["Lan đã chết"]
     assert client.post(f"{url}/chapters/1/acknowledge").status_code == 409
     assert client.get(f"{url}/canon/commits").json()[0]["kind"] == "DECISION"
+
+
+def test_the_same_origin_reader_can_still_write(client):
+    own = {"Origin": "http://testserver"}
+    assert create(client, title="Từ trang đọc").status_code == 201
+    assert client.post(f"{BASE}/projects", json={"title": "Tôi"}, headers=own).status_code == 201
+    assert client.post("/api/v1/projects", json={"title": "Dự án"}, headers=own).status_code == 201
+
+
+def test_a_foreign_origin_creates_nothing(client, engine):
+    foreign = {"Origin": "http://localhost:5173"}
+    before = len(client.get(f"{BASE}/projects").json())
+    assert (
+        client.post(f"{BASE}/projects", json={"title": "Ngoài"}, headers=foreign).status_code == 403
+    )
+    assert len(client.get(f"{BASE}/projects").json()) == before

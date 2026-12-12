@@ -26,6 +26,8 @@
   form.create { display:grid; gap:8px; padding:16px 20px; border-bottom:1px solid var(--line); max-width:640px; }
   .text p { margin:0 0 1em; text-indent:1.5em; }
   h2 { margin:20px 0 6px; font-size:14px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
+  .gone, .came { padding:2px 8px; border-left:3px solid; } .gone { border-color:var(--warn); background:color-mix(in srgb, var(--warn) 14%, transparent); text-decoration:line-through; }
+  .came { border-color:var(--ok); background:color-mix(in srgb, var(--ok) 14%, transparent); }
   .dec { font-size:13px; padding:3px 0; border-bottom:1px dotted var(--line); }
   #rights form { display:grid; gap:8px; font-size:14px; }
   #rights textarea, #rights select { width:100%; min-width:0; }
@@ -319,9 +321,49 @@ async function readChapter(n) {
     actions.push(ack);
   }
   box.append(el("div", { style: "margin-top:16px; display:flex; gap:6px" }, ...actions));
+  const earlier = el("div", {});
+  box.append(earlier);
   $("reader").replaceChildren(box);
   window.scrollTo(0, 0);
+  showEarlierTexts(earlier, c);
   refresh();
+}
+
+// Paragraphs only in the old text (gone) or only in the current one (came); the rest are not shown.
+function paragraphDiff(before, after) {
+  const a = before.split(/\n{2,}/), b = after.split(/\n{2,}/);
+  const table = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { i++; j++; }
+    else if (j >= b.length || (i < a.length && table[i + 1][j] >= table[i][j + 1])) out.push({ gone: true, text: a[i++] });
+    else out.push({ gone: false, text: b[j++] });
+  }
+  return out;
+}
+
+async function showEarlierTexts(holder, c) {
+  let revisions = [];
+  try { revisions = await api("/projects/" + pid + "/chapters/" + c.number + "/revisions"); } catch (err) { return; }
+  if (!revisions.length) return;
+  holder.append(el("h2", { textContent: "Bản cũ của chương" }));
+  const view = el("div", {});
+  revisions.forEach((r) => {
+    const open = el("button", { type: "button", textContent: "Bản " + r.revision + " · " + new Date(r.created_at).toLocaleString("vi-VN") + (r.reason ? " · " + r.reason : "") });
+    open.onclick = () => {
+      const parts = paragraphDiff(r.body, c.body);
+      view.replaceChildren(
+        el("div", { className: "muted", textContent: "Đỏ gạch: chỉ có ở bản " + r.revision + ". Xanh: chỉ có ở bản hiện tại." + (parts.length ? "" : " Hai bản giống nhau.") }),
+        ...parts.map((p) => el("p", { className: p.gone ? "gone" : "came", textContent: p.text })));
+    };
+    holder.append(el("div", { style: "margin:4px 0" }, open));
+  });
+  holder.append(view);
+  holder.append(el("div", { style: "height:40px" }));
 }
 
 // Fix wording in a written chapter. The earlier text is kept; facts of the story do not change.

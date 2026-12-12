@@ -12,6 +12,8 @@ ENTITY_TYPES = ("CHARACTER", "LOCATION", "FACTION", "ARTIFACT", "CONCEPT", "RULE
 MAX_ENTITIES = 40
 MAX_ASSERTIONS = 60
 MAX_ALIASES = 8
+MIN_QUOTE_CHARS = 12  # shorter than this is found in any chapter and proves nothing
+MAX_QUOTE_CHARS = 400  # longer is the chapter pasted back, not a quote
 
 
 def norm(text: str) -> str:
@@ -36,7 +38,8 @@ def verify_delta(
 ) -> tuple[dict[str, list[dict[str, Any]]], int]:
     """Return the part of ``raw`` the chapter text supports, and how many claims were dropped.
 
-    A claim needs a quote found in ``body`` and a subject that is a listed or known entity.
+    A claim needs a quote found in ``body`` (12 to 400 characters once :func:`norm`-ed) and a
+    subject that is a listed or known entity.
     """
     entities: dict[str, dict[str, Any]] = {}
     for item in _items(raw.get("entities"), MAX_ENTITIES):
@@ -68,6 +71,7 @@ def verify_delta(
         if (
             not (subject and predicate and value and quote)
             or norm(subject) not in names
+            or not MIN_QUOTE_CHARS <= len(norm(quote)) <= MAX_QUOTE_CHARS
             or norm(quote) not in haystack
         ):
             dropped += 1

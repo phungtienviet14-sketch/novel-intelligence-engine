@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -87,6 +87,12 @@ class Settings(BaseSettings):
     @classmethod
     def _upper_level(cls, value: Any) -> Any:
         return value.upper() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _price_pair(self) -> Settings:
+        if (self.llm_price_in is None) != (self.llm_price_out is None):
+            raise ValueError("NIE_LLM_PRICE_IN và NIE_LLM_PRICE_OUT phải được đặt cùng nhau.")
+        return self
 
     @field_validator("data_root", mode="after")
     @classmethod

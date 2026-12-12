@@ -162,18 +162,60 @@ def test_unknown_run_is_ignored(engine, settings):
     assert client.calls == []
 
 
-def test_touch_runs_refreshes_only_this_workers_runs(engine):
+def test_touch_runs_refreshes_only_the_run_being_executed(engine):
     sf = make_session_factory(engine)
     first = queue(engine, make_project(engine), 1)
     second = queue(engine, make_project(engine), 1)
+    third = queue(engine, make_project(engine), 1)
     assert claim_run(sf, "w1", 120) == first
-    assert claim_run(sf, "w2", 120) == second
+    assert claim_run(sf, "w1", 120) == second  # w1 also holds a RUNNING run it dropped
+    assert claim_run(sf, "w2", 120) == third
     with engine.begin() as conn:
         conn.execute(text("UPDATE writing_runs SET heartbeat_at = now() - interval '10 minutes'"))
 
-    assert worker_main.touch_runs(engine, "w1") == 1
-    assert claim_run(sf, "w3", 120) == second  # only the untouched run looks abandoned
+    assert worker_main.touch_runs(engine, "w1", None) == 0
+    assert worker_main.touch_runs(engine, "w1", first) == 1
+    assert worker_main.touch_runs(engine, "w1", third) == 0  # another worker's run
+    assert claim_run(sf, "w3", 120) in {second, third}  # untouched runs look abandoned
+    assert claim_run(sf, "w3", 120) in {second, third}
     assert claim_run(sf, "w3", 120) is None
+
+
+def test_a_crashed_run_stops_being_kept_alive(engine, settings, monkeypatch):
+    def crash(run_id, **_kwargs):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(worker_main, "execute_run", crash)
+    pid = make_project(engine)
+    run_id = queue(engine, pid, 1)
+    config = settings.model_copy(
+        update={
+            "worker_poll_seconds": 0.01,
+            "worker_heartbeat_seconds": 0.02,
+            "run_stale_seconds": 1e9,  # no reclaim: only the heartbeat could touch the row
+        }
+    )
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=worker_main.run, args=(config,), kwargs={"stop_event": stop}, daemon=True
+    )
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while run_row(engine, run_id).worker_id is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.4)  # the crash is over; a heartbeat already in flight has landed
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE writing_runs SET heartbeat_at = now() - interval '10 minutes'")
+            )
+        time.sleep(0.6)  # many heartbeat intervals
+        with engine.connect() as conn:
+            age = conn.execute(text("SELECT now() - heartbeat_at FROM writing_runs")).scalar_one()
+        assert age.total_seconds() > 300
+    finally:
+        stop.set()
+        thread.join(timeout=10)
 
 
 def test_worker_survives_a_failing_claim(engine, settings, monkeypatch):

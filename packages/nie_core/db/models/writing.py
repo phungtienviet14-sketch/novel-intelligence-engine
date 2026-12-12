@@ -227,7 +227,8 @@ class WritingRun(Base):
     # Bumped on every claim: a worker holding an older epoch must not write any more.
     lease_epoch: Mapped[int] = mapped_column(BigInteger, server_default="0")
     # A chapter that failed review and is held for the owner instead of entering canon.
-    held_chapter_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # none_as_null: clearing it stores SQL NULL, not the JSON value null that IS NULL misses.
+    held_chapter_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     # The release of the last claim; each model call also records its own.
     release_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_RELEASE))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

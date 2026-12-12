@@ -7,6 +7,7 @@ import os
 import signal
 import socket
 import threading
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -52,16 +53,47 @@ def beat(
         conn.execute(stmt)
 
 
-def touch_runs(engine: Engine, worker_id: str) -> int:
-    """Refresh the heartbeat of the runs this worker is executing.
+class ActiveRun:
+    """The run this worker is executing right now, shared with the heartbeat thread.
+
+    Set after a claim and cleared when ``execute_run`` returns or raises, so a run that
+    crashed out of the worker stops being kept alive and is reclaimed once it goes stale.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._run_id: uuid.UUID | None = None
+
+    def set(self, run_id: uuid.UUID) -> None:
+        with self._lock:
+            self._run_id = run_id
+
+    def clear(self) -> None:
+        with self._lock:
+            self._run_id = None
+
+    def get(self) -> uuid.UUID | None:
+        with self._lock:
+            return self._run_id
+
+
+def touch_runs(engine: Engine, worker_id: str, run_id: uuid.UUID | None) -> int:
+    """Refresh the heartbeat of the run this worker is executing right now.
 
     A single LLM call or a retry backoff can outlast ``run_stale_seconds``; without this a
-    second worker would take over a live run and write the same chapter twice.
+    second worker would take over a live run and write the same chapter twice. Only the
+    active run is touched: another RUNNING row of this worker is one that crashed out.
     """
+    if run_id is None:
+        return 0
     with engine.begin() as conn:
         result = conn.execute(
             update(WritingRun)
-            .where(WritingRun.worker_id == worker_id, WritingRun.status == RunStatus.RUNNING.value)
+            .where(
+                WritingRun.id == run_id,
+                WritingRun.worker_id == worker_id,
+                WritingRun.status == RunStatus.RUNNING.value,
+            )
             .values(heartbeat_at=func.now())
         )
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
@@ -74,12 +106,13 @@ def _heartbeat_loop(
     info: dict[str, Any],
     interval: float,
     stop: threading.Event,
+    active: ActiveRun,
 ) -> None:
     """Keeps the worker and its runs visible as alive while a long run occupies the main thread."""
     while not stop.wait(interval):
         try:
             beat(engine, worker_id, started_at, info)
-            touch_runs(engine, worker_id)
+            touch_runs(engine, worker_id, active.get())
         except Exception:
             logger.exception("heartbeat failed")
 
@@ -102,9 +135,18 @@ def run(
 
     beat(engine, worker_id, started_at, info)
     hb_stop = threading.Event()
+    active = ActiveRun()
     heartbeat = threading.Thread(
         target=_heartbeat_loop,
-        args=(engine, worker_id, started_at, info, settings.worker_heartbeat_seconds, hb_stop),
+        args=(
+            engine,
+            worker_id,
+            started_at,
+            info,
+            settings.worker_heartbeat_seconds,
+            hb_stop,
+            active,
+        ),
         daemon=True,
     )
     heartbeat.start()
@@ -122,6 +164,7 @@ def run(
                 continue
             run_id, epoch = claimed
             logger.info("run claimed", extra={"run_id": str(run_id)})
+            active.set(run_id)
             try:
                 execute_run(
                     run_id,
@@ -133,11 +176,13 @@ def run(
                 )
                 beat(engine, worker_id, started_at, info, task_done=True)
             except Exception:
-                # The run keeps its RUNNING status; once its heartbeat is stale it is reclaimed
-                # and resumed from the saved scene drafts.
+                # The run keeps its RUNNING status but is no longer kept alive; once its
+                # heartbeat is stale it is reclaimed and resumed from the saved scene drafts.
                 logger.exception("run crashed; it will be resumed after the heartbeat goes stale")
                 stop_event.wait(settings.worker_poll_seconds * 5)
                 continue
+            finally:
+                active.clear()
             done += 1
             if max_runs is not None and done >= max_runs:
                 break

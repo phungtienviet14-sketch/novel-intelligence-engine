@@ -622,4 +622,4 @@ def test_worker_heartbeat(appdb):
     started = datetime.now(UTC)
     beat(appdb.app, "w1", started, {"k": 1})
     beat(appdb.app, "w1", started, {"k": 2}, task_done=True)
-    assert touch_runs(appdb.app, "w1") == 0
+    assert touch_runs(appdb.app, "w1", uuid.uuid4()) == 0

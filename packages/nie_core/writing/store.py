@@ -1053,6 +1053,17 @@ def choose_direction(
             ChapterPlan.project_id == project_id, ChapterPlan.number >= number
         )
     )
+    # Scenes and answers written from the old plan would be reused and ignore the new direction.
+    session.execute(
+        delete(CallCheckpoint).where(
+            CallCheckpoint.project_id == project_id, CallCheckpoint.chapter_number >= number
+        )
+    )
+    session.execute(
+        delete(SceneDraft).where(
+            SceneDraft.project_id == project_id, SceneDraft.chapter_number >= number
+        )
+    )
     session.add(
         PlanningArtifact(
             project_id=project_id,

@@ -9,12 +9,16 @@ import uuid
 from alembic import command
 from sqlalchemy import select, text
 
-from nie_core.db.models import WritingRun
+from nie_core.db.models import CallCheckpoint, SceneDraft, WritingRun
 from nie_core.db.session import make_engine, make_session_factory
 from nie_core.errors import NotFoundError
+from nie_core.llm.mock import MockLlm
+from nie_core.llm.types import LlmFatalError, LlmFormatError, LlmTransientError
 from nie_core.services import writing as service
+from nie_core.writing import store
 from tests.conftest import alembic_config, recreate_database, scratch_url
-from tests.integration.test_writing_engine import make_project
+from tests.integration.test_writing_engine import llm_settings, make_project
+from tests.integration.test_writing_runner import execute, queue
 
 HELD = {"number": 1, "title": "T", "body": "x", "summary": "", "flags": {"issues": []}}
 
@@ -151,3 +155,58 @@ def test_resolve_held_waits_for_a_concurrent_decision(engine):
     )
     assert blocked
     assert isinstance(outcome.get("error"), NotFoundError)
+
+
+# ---- #13: a new direction must not reuse scenes written from the old plan -----------
+def test_choosing_a_direction_drops_scene_drafts_and_checkpoints_from_that_chapter_on(engine):
+    pid = make_project(engine)
+    option = {"title": "Rẽ trái", "summary": "đi về phía núi"}
+    with make_session_factory(engine)() as s:
+        for number in (4, 5, 6):
+            store.save_scene_draft(s, pid, number, 0, f"nháp {number}")
+            s.add(
+                CallCheckpoint(
+                    project_id=pid,
+                    chapter_number=number,
+                    request_sha256="r" * 64,
+                    ordinal=1,
+                    response_sha256="p" * 64,
+                    finish_reason="stop",
+                )
+            )
+        s.commit()
+        store.choose_direction(s, pid, 5, option, "")
+        s.commit()
+        kept_drafts = s.scalars(select(SceneDraft.chapter_number)).all()
+        kept_checkpoints = s.scalars(select(CallCheckpoint.chapter_number)).all()
+    assert kept_drafts == [4] and kept_checkpoints == [4]
+
+
+# ---- #2: a non-transient retry restarts the ordinals together with the stored rows ---
+def test_a_format_failure_retry_restarts_the_checkpoint_ordinals(engine, test_database_url):
+    class Script(MockLlm):
+        """Call 9 (scene 2) fails to parse, call 11 loses the network, call 12 ends the run."""
+
+        def __init__(self):
+            super().__init__()
+            self.count = 0
+
+        def complete(self, **kwargs):
+            self.count += 1
+            if self.count == 9:
+                raise LlmFormatError("không đọc được")
+            if self.count == 11:
+                raise LlmTransientError("mạng chập chờn")
+            if self.count == 12:
+                raise LlmFatalError("dừng ở đây")
+            return super().complete(**kwargs)
+
+    pid = make_project(engine)
+    run_id = queue(engine, pid, 1)
+    execute(engine, llm_settings(test_database_url), run_id, Script())
+    with make_session_factory(engine)() as s:
+        assert s.get_one(WritingRun, run_id).status == "failed"
+        ordinals = set(s.scalars(select(CallCheckpoint.ordinal)))
+    # attempt 2 stored the retried answer under ordinal 1, so the attempt after the network
+    # failure finds it instead of asking (and paying) again
+    assert ordinals == {1}

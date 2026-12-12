@@ -356,6 +356,8 @@ def execute_run(
                     with session_factory() as session:
                         store.clear_checkpoints(session, project_id, number)
                         session.commit()
+                    # the stored rows are gone: the in-memory ordinals must start over with them
+                    llm.rewind()
                 if attempts >= MAX_CHAPTER_ATTEMPTS:
                     fail(f"Chương {number} thất bại sau {attempts} lần: {message}")
                     return

@@ -7,29 +7,34 @@ it, rewrite it, or cancel. Nothing unreviewed enters the canon.
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import uuid
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, replace
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
 from nie_core.db.models import WritingProject
 from nie_core.llm.budget import BudgetedLlm
-from nie_core.llm.types import LlmFormatError
+from nie_core.llm.types import LlmFormatError, LlmTruncated
 from nie_core.logging import redact
 from nie_core.source.study import SourceStudy
 from nie_core.writing import store
 from nie_core.writing.gates import GateConfig, Issue, hard_checks, metrics, words
 from nie_core.writing.jsonutil import extract_json
+from nie_core.writing.knowledge import verify_delta
 from nie_core.writing.prompts import (
     TEXT_CLOSE,
     TEXT_OPEN,
     bible_messages,
     brief_text,
     check_messages,
+    directions_messages,
     edit_messages,
+    extract_messages,
     pair_messages,
     pick_messages,
     plan_messages,
@@ -47,6 +52,15 @@ MAX_REVISIONS = 2
 SCENE_MAX_TOKENS = 4000
 PLAN_MAX_TOKENS = 10000  # five chapters of a long story overflowed 6000
 REVISE_MAX_TOKENS = 12000
+
+
+class DirectionNeeded(Exception):  # noqa: N818
+    """The owner asked to pick where the story goes before more is written."""
+
+    def __init__(self, number: int, options: list[dict[str, str]]) -> None:
+        super().__init__(f"chọn hướng trước chương {number}")
+        self.number = number
+        self.options = options
 
 
 class ChapterHeld(Exception):  # noqa: N818
@@ -163,7 +177,7 @@ class WritingEngine:
         self.llm = llm
         self.project_id = project_id
         self.gates = gates or GateConfig()
-        self.rng = rng or random.Random()
+        self.rng = rng
         self.plan_batch = plan_batch
 
     # ------------------------------------------------------------------ helpers
@@ -201,6 +215,27 @@ class WritingEngine:
                     },
                 ]
         raise LlmFormatError(f"{purpose}: model không trả về JSON hợp lệ")
+
+    def _whole(
+        self,
+        *,
+        role: str,
+        messages: list[dict[str, str]],
+        temperature: float,
+        max_tokens: int,
+        purpose: str,
+    ) -> str:
+        """Prose, or "" when the model stopped part way: every caller keeps what it had."""
+        try:
+            return self.llm.complete(
+                role=role,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                purpose=purpose,
+            )
+        except LlmTruncated:
+            return ""
 
     # -------------------------------------------------------------------- bible
     def ensure_bible(self) -> str:
@@ -274,6 +309,37 @@ class WritingEngine:
         self.log("premise_pick", f"Chọn premise #{pick}: {reason[:300]}")
         return result
 
+    def ensure_direction(self, number: int) -> None:
+        """Offer ways forward and stop, when the owner asked to choose."""
+        with self.sf() as session:
+            project = session.get(WritingProject, self.project_id)
+            assert project is not None
+            if not (project.brief_json or {}).get("choose_direction"):
+                return
+            bible = project.bible_md or ""
+            canon = store.canon_snapshot(session, self.project_id, number)
+        data = self._json(
+            role="writer",
+            messages=directions_messages(bible, canon, number),
+            temperature=0.9,
+            max_tokens=2000,
+            purpose="directions",
+        )
+        given = data.get("directions")
+        options = [
+            {key: str(item.get(key) or "").strip()[:600] for key in ("title", "summary", "stakes")}
+            for item in (given if isinstance(given, list) else [])[:4]
+            if isinstance(item, dict)
+        ]
+        options = [o for o in options if o["title"] and o["summary"]]
+        if len(options) < 2:
+            raise LlmFormatError("không đề xuất được hướng đi")
+        with self.sf() as session:
+            store.save_options(session, self.project_id, number, options)
+            session.commit()
+        self.log("directions", f"Chờ chủ truyện chọn hướng trước chương {number}.", number)
+        raise DirectionNeeded(number, options)
+
     # --------------------------------------------------------------------- plan
     def ensure_plan(self, number: int) -> dict[str, Any]:
         for _ in range(4):
@@ -307,14 +373,14 @@ class WritingEngine:
     ) -> str:
         number = plan["number"]
         messages = scene_messages(bible, canon, plan, idx, so_far)
-        draft_a = self.llm.complete(
+        draft_a = self._whole(
             role="writer",
             messages=messages,
             temperature=0.95,
             max_tokens=SCENE_MAX_TOKENS,
             purpose="scene_a",
         ).strip()
-        draft_b = self.llm.complete(
+        draft_b = self._whole(
             role="writer",
             messages=messages,
             temperature=0.75,
@@ -334,7 +400,10 @@ class WritingEngine:
             )
         else:
             pair = list(pool)
-            self.rng.shuffle(pair)  # anonymous: the judge cannot tell which temperature wrote it
+            # Anonymous: the judge cannot tell which temperature wrote it. Seeded by the texts,
+            # so a restarted chapter asks the judge the same question.
+            rng = self.rng or random.Random(zlib.crc32("".join(pair).encode()))
+            rng.shuffle(pair)
             winner, reason = 0, "mặc định"
             try:
                 verdict = self._json(
@@ -362,7 +431,7 @@ class WritingEngine:
             picked = pair[winner]
 
         edited = _strip_delimiters(
-            self.llm.complete(
+            self._whole(
                 role="editor",
                 messages=edit_messages(picked),
                 temperature=0.4,
@@ -425,7 +494,7 @@ class WritingEngine:
 
     def _revise(self, bible: str, canon: store.Canon, body: str, issues: list[Issue]) -> str:
         text = _strip_delimiters(
-            self.llm.complete(
+            self._whole(
                 role="writer",
                 messages=revise_messages(
                     bible, canon.facts, body, [f"{i.code}: {i.detail}" for i in issues]
@@ -473,8 +542,43 @@ class WritingEngine:
         assert best is not None
         return best, evaluations
 
+    def _extract(self, number: int, best: _Best) -> dict[str, Any]:
+        """What the chosen text establishes. Claims without a quote from it are dropped."""
+        with self.sf() as session:
+            known = [
+                name
+                for p in store.profiles(session, self.project_id, number)
+                for name in (p.name, *p.aliases)
+            ]
+        try:
+            raw = self._json(
+                role="judge",
+                messages=extract_messages(best.body, known[-200:]),
+                temperature=0.1,
+                max_tokens=3000,
+                purpose="extract",
+            )
+        except LlmFormatError:
+            best.issues.append(
+                Issue("extract.schema_invalid", "Không trích được nội dung chương.", True)
+            )
+            return {}
+        delta, dropped = verify_delta(raw, best.body, known)
+        if dropped:
+            best.issues.append(
+                Issue("evidence.missing", f"{dropped} điều không có câu trích đúng, đã bỏ.", False)
+            )
+        return delta
+
     # ------------------------------------------------------------------ chapter
     def write_chapter(self, number: int) -> ChapterResult:
+        self.llm.chapter_number = number  # the ledger records which chapter each call served
+        try:
+            return self._write_chapter(number)
+        finally:
+            self.llm.chapter_number = None
+
+    def _write_chapter(self, number: int) -> ChapterResult:
         with self.sf() as session:
             existing = store.get_chapter(session, self.project_id, number)
             if existing is not None:
@@ -483,10 +587,16 @@ class WritingEngine:
                 )
 
         bible = self.ensure_bible()
+        self.ensure_direction(number)
         plan = self.ensure_plan(number)
         with self.sf() as session:
             canon = store.canon_snapshot(session, self.project_id, number)
             drafts = store.scene_drafts(session, self.project_id, number)
+            # The people this chapter's plan names come first, before the recent facts.
+            notes = store.character_notes(
+                session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
+            )
+            canon = replace(canon, facts=[*notes, *canon.facts])
 
         scenes: list[str] = []
         for idx in range(len(plan["scenes"])):
@@ -500,6 +610,7 @@ class WritingEngine:
             scenes.append(text)
 
         best, evaluations = self._polish(bible, plan, canon, scenes)
+        knowledge = self._extract(number, best)
         flagged = any(i.blocking for i in best.issues)
         flags = {
             "issues": [i.to_dict() for i in best.issues],
@@ -516,7 +627,18 @@ class WritingEngine:
             threads_opened=best.check.get("threads_opened"),
             threads_closed=resolve_closed_threads(best.check.get("threads_closed"), canon.threads),
             flags=flags,
+            knowledge=knowledge,
         )
+        with self.sf() as session:
+            draft_id = store.save_draft(
+                session,
+                self.project_id,
+                number,
+                committed,
+                status="HUMAN_REVIEW" if flagged else "REVIEWING",
+                release_id=self.llm.release_id,
+            )
+            session.commit()
         if flagged:
             self.log(
                 "chapter_held",
@@ -524,9 +646,14 @@ class WritingEngine:
                 + "; ".join(i.code for i in best.issues if i.blocking),
                 number,
             )
-            raise ChapterHeld(number, committed)
+            raise ChapterHeld(number, {**committed, "draft_id": str(draft_id)})
         with self.sf() as session:
             created = store.commit_chapter(
-                session, project_id=self.project_id, number=number, lease=self.lease, **committed
+                session,
+                project_id=self.project_id,
+                number=number,
+                lease=self.lease,
+                draft_id=draft_id,
+                **committed,
             )
         return ChapterResult(number, len(words(best.body)), created, flags)

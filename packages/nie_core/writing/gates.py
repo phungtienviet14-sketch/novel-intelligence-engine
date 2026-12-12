@@ -30,6 +30,10 @@ _META_START = re.compile(
 _MIN_ENDING_CHARS = 15
 
 
+# Findings an owner may not wave through: the review they stand for never happened.
+NOT_DISMISSABLE = frozenset({"judge_failed", "review.unavailable", "review.schema_invalid"})
+
+
 @dataclass(frozen=True, slots=True)
 class Issue:
     code: str

@@ -7,6 +7,7 @@ afterwards; the app code is then run with an engine connected as that role.
 from __future__ import annotations
 
 import io
+import json
 import secrets
 import sys
 import uuid
@@ -29,9 +30,8 @@ from nie_core.config import Settings
 from nie_core.db import roles
 from nie_core.db.base import Base
 from nie_core.db.models import (
-    BudgetReservation,
     EgressEvent,
-    LlmUsage,
+    ModelInvocation,
     SourceNote,
     WritingProject,
     WritingRun,
@@ -53,7 +53,13 @@ from tests.integration.test_writing_engine import counting_check, llm_settings, 
 
 BASE = "/api/v1/writing"
 MSG = [{"role": "user", "content": "x" * 200}]
-PROTECTED = {"llm_usage", "budget_reservations", "budget_account", "egress_events", "rights_grants"}
+PROTECTED = {
+    "llm_usage",
+    "model_invocations",
+    "budget_account",
+    "egress_events",
+    "rights_grants",
+}
 
 
 @dataclass
@@ -136,26 +142,54 @@ def assert_refused(engine: Engine, sql: str, sqlstate: str = "42501", **params) 
 
 
 def reserve(engine: Engine, pid: uuid.UUID, worst: str, *, cap: str = "100", ceiling: str = "100"):
+    call = {
+        "call_id": str(uuid.uuid4()),
+        "attempt_no": 1,
+        "role": "writer",
+        "provider": "mock",
+        "model": "m",
+        "purpose": "x",
+    }
     with engine.begin() as conn:
         return conn.execute(
-            text("SELECT * FROM public.nie_budget_reserve(:p, :w, :c, :t)"),
-            {"p": pid, "w": Decimal(worst), "c": Decimal(cap), "t": Decimal(ceiling)},
+            text("SELECT * FROM public.nie_budget_reserve(:p, :w, :c, :t, CAST(:call AS jsonb))"),
+            {
+                "p": pid,
+                "w": Decimal(worst),
+                "c": Decimal(cap),
+                "t": Decimal(ceiling),
+                "call": json.dumps(call),
+            },
         ).one()
 
 
-def settle(engine: Engine, rid: uuid.UUID, pid: uuid.UUID, usd: str = "0.5", tokens: int = 1):
+def settle(
+    engine: Engine,
+    rid: uuid.UUID,
+    pid: uuid.UUID,
+    usd: str = "0.5",
+    tokens: int = 1,
+    status: str = "OK",
+):
+    result = {"status": status, "cost_usd": usd, "tokens_in": tokens, "tokens_out": 1}
     run_sql(
         engine,
-        "SELECT public.nie_budget_settle(:r, :p, 'writer', 'm', 'x', :n, 1, :u)",
+        "SELECT public.nie_budget_settle(:r, :p, CAST(:result AS jsonb))",
         r=rid,
         p=pid,
-        n=tokens,
-        u=Decimal(usd),
+        result=json.dumps(result),
     )
 
 
 def release(engine: Engine, rid: uuid.UUID, pid: uuid.UUID) -> None:
-    run_sql(engine, "SELECT public.nie_budget_release(:r, :p)", r=rid, p=pid)
+    settle(engine, rid, pid, "0", status="ERROR")
+
+
+def ledger(engine: Engine) -> list[tuple[str, Decimal | None]]:
+    with make_session_factory(engine)() as s:
+        query = select(ModelInvocation.status, ModelInvocation.cost_usd)
+        rows = s.execute(query.order_by(ModelInvocation.created_at))
+        return [(status, cost) for status, cost in rows]
 
 
 def count(engine: Engine, model) -> int:
@@ -183,9 +217,11 @@ def test_role_has_no_special_attributes(appdb):
         "UPDATE llm_usage SET usd = 0",
         "DELETE FROM llm_usage",
         "TRUNCATE llm_usage",
-        "INSERT INTO budget_reservations (project_id, reserved_usd) VALUES (gen_random_uuid(), -5)",
-        "UPDATE budget_reservations SET reserved_usd = 0",
-        "DELETE FROM budget_reservations",
+        "INSERT INTO model_invocations (project_id, call_id, attempt_no, role, provider, "
+        "model_requested, reserved_usd, status) VALUES (gen_random_uuid(), gen_random_uuid(), "
+        "1, 'writer', 'mock', 'm', 0, 'RESERVED')",
+        "UPDATE model_invocations SET cost_usd = 0",
+        "DELETE FROM model_invocations",
         "INSERT INTO budget_account (id) VALUES (2)",
         "UPDATE budget_account SET ceiling_usd = 1000",
         "DELETE FROM budget_account",
@@ -200,7 +236,7 @@ def test_role_has_no_special_attributes(appdb):
         "CREATE TABLE public.sneaky (id int)",
         "CREATE FUNCTION public.sneaky() RETURNS int LANGUAGE sql AS 'SELECT 1'",
         "ALTER TABLE llm_usage DISABLE TRIGGER ALL",
-        "DROP FUNCTION public.nie_budget_release(uuid, uuid)",
+        "DROP FUNCTION public.nie_budget_settle(uuid, uuid, jsonb)",
         "SELECT * FROM alembic_version",
     ],
 )
@@ -210,9 +246,9 @@ def test_direct_writes_and_schema_changes_are_refused(appdb, sql):
 
 def test_a_project_cannot_be_deleted_to_erase_its_spend(appdb):
     pid = make_project(appdb.owner)
-    settle(appdb.app, uuid.uuid4(), pid)
+    settle(appdb.app, reserve(appdb.app, pid, "1").reservation_id, pid)
     assert_refused(appdb.app, "DELETE FROM writing_projects WHERE id = :p", p=pid)
-    assert count(appdb.owner, LlmUsage) == 1
+    assert count(appdb.owner, ModelInvocation) == 1
 
 
 def test_no_deletable_table_cascades_into_a_protected_one(appdb):
@@ -277,7 +313,6 @@ def test_functions_are_definer_pinned_and_closed_to_public(appdb):
         "FROM pg_proc p WHERE p.proname LIKE 'nie\\_budget\\_%' ORDER BY 1",
     )
     assert [r[0] for r in rows] == [
-        "nie_budget_release",
         "nie_budget_reserve",
         "nie_budget_settle",
     ]
@@ -289,14 +324,25 @@ def test_functions_are_definer_pinned_and_closed_to_public(appdb):
 def test_temp_objects_cannot_shadow_the_ledger(appdb):
     pid = make_project(appdb.owner)
     with appdb.app.connect() as conn:
-        conn.execute(text("CREATE TEMP TABLE llm_usage (LIKE public.llm_usage)"))
+        conn.execute(text("CREATE TEMP TABLE model_invocations (LIKE public.model_invocations)"))
         conn.execute(
-            text("SELECT public.nie_budget_settle(:r, :p, 'writer', 'm', 'x', 1, 1, 0.5)"),
-            {"r": uuid.uuid4(), "p": pid},
+            text("SELECT * FROM public.nie_budget_reserve(:p, 1, 100, 100, CAST(:call AS jsonb))"),
+            {
+                "p": pid,
+                "call": json.dumps(
+                    {
+                        "call_id": str(uuid.uuid4()),
+                        "attempt_no": 1,
+                        "role": "w",
+                        "provider": "mock",
+                        "model": "m",
+                    }
+                ),
+            },
         )
         conn.commit()
         conn.invalidate()  # the temp table must not survive in the pool
-    assert count(appdb.owner, LlmUsage) == 1
+    assert ledger(appdb.owner) == [("RESERVED", None)]
 
 
 def test_the_stored_ceiling_cannot_be_raised_by_the_caller(appdb):
@@ -305,14 +351,14 @@ def test_the_stored_ceiling_cannot_be_raised_by_the_caller(appdb):
     assert (denied.exceeded, denied.limit_usd, denied.reservation_id) == ("total", 5, None)
     lower = reserve(appdb.app, pid, "2", ceiling="1")  # the smaller of the two wins
     assert (lower.exceeded, lower.limit_usd) == ("total", 1)
-    assert count(appdb.owner, BudgetReservation) == 0
+    assert ledger(appdb.owner) == []
     run_sql(appdb.owner, "UPDATE budget_account SET ceiling_usd = NULL")
     assert reserve(appdb.app, pid, "6", ceiling="1000").exceeded is None
 
 
 def test_the_story_cap_counts_spend_and_holds(appdb):
     pid = make_project(appdb.owner)
-    settle(appdb.app, uuid.uuid4(), pid, "0.5")
+    settle(appdb.app, reserve(appdb.app, pid, "0.6", cap="1").reservation_id, pid, "0.5")
     assert reserve(appdb.app, pid, "0.2", cap="1").exceeded is None
     denied = reserve(appdb.app, pid, "0.4", cap="1")
     assert (denied.exceeded, denied.used_usd, denied.limit_usd) == ("project", Decimal("0.7"), 1)
@@ -328,31 +374,37 @@ def test_bad_amounts_are_rejected(appdb, amount):
         settle(appdb.app, rid, pid, amount)
     with pytest.raises(DBAPIError):
         settle(appdb.app, rid, pid, "0", tokens=-1)
-    assert count(appdb.owner, LlmUsage) == 0
-    assert count(appdb.owner, BudgetReservation) == 1
+    assert ledger(appdb.owner) == [("RESERVED", None)]
 
 
 def test_another_projects_hold_cannot_be_settled_or_released(appdb):
     mine, other = make_project(appdb.owner), make_project(appdb.owner)
     rid = reserve(appdb.app, mine, "1").reservation_id
-    with pytest.raises(DBAPIError):
-        settle(appdb.app, rid, other)
-    release(appdb.app, rid, other)
-    assert count(appdb.owner, BudgetReservation) == 1 and count(appdb.owner, LlmUsage) == 0
+    for attempt in (settle, release):
+        with pytest.raises(DBAPIError):
+            attempt(appdb.app, rid, other)
+    assert ledger(appdb.owner) == [("RESERVED", None)]
     release(appdb.app, rid, mine)
-    assert count(appdb.owner, BudgetReservation) == 0
+    assert ledger(appdb.owner) == [("ERROR", 0)]
 
 
-def test_stale_holds_are_reaped_and_a_late_settle_still_records_spend(appdb):
+def test_an_attempt_is_settled_only_once(appdb):
+    pid = make_project(appdb.owner)
+    rid = reserve(appdb.app, pid, "1").reservation_id
+    settle(appdb.app, rid, pid, "0.25")
+    with pytest.raises(DBAPIError):
+        release(appdb.app, rid, pid)  # a billed attempt cannot be rewritten as free
+    assert ledger(appdb.owner) == [("OK", Decimal("0.25"))]
+
+
+def test_an_abandoned_hold_counts_as_spent_until_the_late_answer_arrives(appdb):
     pid = make_project(appdb.owner)
     old = reserve(appdb.app, pid, "1").reservation_id
-    run_sql(appdb.owner, "UPDATE budget_reservations SET created_at = now() - interval '2 hours'")
-    fresh = reserve(appdb.app, pid, "1").reservation_id
-    assert count(appdb.owner, BudgetReservation) == 1
+    run_sql(appdb.owner, "UPDATE model_invocations SET created_at = now() - interval '2 hours'")
+    reserve(appdb.app, pid, "1")
+    assert ledger(appdb.owner) == [("OUTCOME_UNKNOWN", 1), ("RESERVED", None)]
     settle(appdb.app, old, pid, "0.25")
-    with make_session_factory(appdb.owner)() as s:
-        assert s.scalar(select(func.sum(LlmUsage.usd))) == Decimal("0.25")
-        assert s.scalars(select(BudgetReservation.id)).all() == [fresh]
+    assert ledger(appdb.owner) == [("OK", Decimal("0.25")), ("RESERVED", None)]
 
 
 def test_budget_messages_name_the_effective_ceiling(appdb):
@@ -436,7 +488,7 @@ def _execute(appdb: AppDb, client: MockLlm | None = None) -> None:
     execute_run(
         run_id,
         session_factory=sf,
-        settings=llm_settings(appdb.app_url, data_root="./data"),
+        settings=llm_settings(appdb.app_url),
         client=client or MockLlm(),
         sleep=lambda _s: None,
     )
@@ -473,7 +525,8 @@ def test_api_flow_and_mock_chapter_run(appdb):
         assert client.post(f"{root}/runs/held", json={"action": "accept"}).status_code == 200
         assert client.post(f"{root}/runs/cancel").status_code == 200
         assert client.get(root).json()["chapters_written"] == 2
-    assert count(appdb.owner, BudgetReservation) == 0
+        assert client.get(f"{root}/chapters/1/trace").json()
+    assert "RESERVED" not in {status for status, _ in ledger(appdb.owner)}
 
 
 def test_canon_threads_close_and_reopen(appdb):
@@ -545,13 +598,19 @@ def test_rights_gate_and_egress_log(appdb):
         )
     assert llm.complete(role="writer", messages=MSG) == "ok"
     assert count(appdb.app, EgressEvent) == 2
-    assert count(appdb.app, BudgetReservation) == 0 and count(appdb.app, LlmUsage) == 1
+    refused, sent = ledger(appdb.app)
+    assert refused == ("ERROR", 0) and sent[0] == "OK" and sent[1] > 0
 
 
 def test_rights_endpoints(appdb):
     pid = make_project(appdb.app)
     url = f"{BASE}/projects/{pid}/rights"
-    body = {"basis": "LICENSE", "providers": ["api.example.test"], "attestation": "Có giấy phép"}
+    body = {
+        "basis": "LICENSE",
+        "providers": ["api.example.test"],
+        "attestation": "Có giấy phép",
+        "evidence_ref": "hop-dong.pdf",
+    }
     with TestClient(create_app(llm_settings(appdb.app_url), appdb.app)) as client:
         assert client.post(url, json=body | {"expires_days": 1}).status_code == 201
         assert client.get(url).json()[0]["active"]

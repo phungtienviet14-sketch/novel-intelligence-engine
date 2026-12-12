@@ -9,7 +9,6 @@ x-app-env: &app-env
   NIE_ENV: ${NIE_ENV:-dev}
   NIE_LOG_LEVEL: ${NIE_LOG_LEVEL:-INFO}
   NIE_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:?set POSTGRES_DB in .env}
-  NIE_REDIS_URL: redis://redis:6379/0
   NIE_DATA_ROOT: /app/data
   NIE_MAX_LLM_CONCURRENCY: ${NIE_MAX_LLM_CONCURRENCY:-2}
   NIE_MAX_DEEP_REASONING_JOBS: ${NIE_MAX_DEEP_REASONING_JOBS:-1}
@@ -56,19 +55,6 @@ services:
       timeout: 3s
       retries: 20
 
-  redis:
-    image: redis:7-alpine
-    restart: unless-stopped
-    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "192mb", "--maxmemory-policy", "noeviction"]
-    ports:
-      - "127.0.0.1:6379:6379"
-    mem_limit: 256m
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
   migrate:
     <<: *app-build
     # Schema first, then the least-privilege runtime role (skipped unless it is configured).
@@ -98,8 +84,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
       migrate:
         condition: service_completed_successfully
     healthcheck:
@@ -121,8 +105,6 @@ services:
     mem_limit: 2g
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully

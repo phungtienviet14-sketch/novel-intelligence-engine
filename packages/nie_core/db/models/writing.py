@@ -30,6 +30,27 @@ from nie_core.db.base import Base
 from nie_core.domain.enums import RunStatus, WritingStatus, check_in
 
 _FK_PROJECT = "writing_projects.id"
+_FK_RELEASE = "harness_releases.release_id"
+
+
+class HarnessRelease(Base):
+    """A manifest of code, prompts and model settings, named by its own hash."""
+
+    __tablename__ = "harness_releases"
+
+    release_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    manifest_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ReleaseChannel(Base):
+    __tablename__ = "release_channels"
+    __table_args__ = (CheckConstraint("channel IN ('stable')", name="channel_valid"),)
+
+    channel: Mapped[str] = mapped_column(String(16), primary_key=True)
+    release_id: Mapped[str] = mapped_column(ForeignKey(_FK_RELEASE))
+    previous_release_id: Mapped[str | None] = mapped_column(String(64))
+    moved_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class WritingProject(Base):
@@ -207,6 +228,8 @@ class WritingRun(Base):
     lease_epoch: Mapped[int] = mapped_column(BigInteger, server_default="0")
     # A chapter that failed review and is held for the owner instead of entering canon.
     held_chapter_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # The release of the last claim; each model call also records its own.
+    release_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_RELEASE))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -234,6 +257,8 @@ class RightsGrant(Base):
     permitted_ops: Mapped[list[str]] = mapped_column(JSONB, default=list)
     allowed_providers: Mapped[list[str]] = mapped_column(JSONB, default=list)
     attestation_text: Mapped[str] = mapped_column(Text)
+    # Where the licence or the permission can be looked up (a file, a mail, a URL).
+    evidence_ref: Mapped[str | None] = mapped_column(String(1000))
     created_by: Mapped[str] = mapped_column(String(120))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -256,18 +281,260 @@ class EgressEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class BudgetReservation(Base):
-    """Worst-case cost held before a call; settled to the real cost after it."""
+class ModelInvocation(Base):
+    """The cost ledger: one row per attempt of a model call (migration 0009).
 
-    __tablename__ = "budget_reservations"
+    RESERVED (``cost_usd`` still NULL) holds ``reserved_usd`` until the attempt is settled.
+    Written only through the ``nie_budget_*`` database functions.
+    """
+
+    __tablename__ = "model_invocations"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('RESERVED', 'OK', 'ERROR', 'OUTCOME_UNKNOWN')", name="status_valid"
+        ),
+        CheckConstraint("(status = 'RESERVED') = (cost_usd IS NULL)", name="cost_when_settled"),
+        CheckConstraint(
+            "reserved_usd >= 0 AND (cost_usd IS NULL OR cost_usd >= 0)", name="amounts_positive"
+        ),
+        Index("ix_model_invocations_project_id_chapter", "project_id", "chapter_number"),
+        Index(
+            "ix_model_invocations_reserved",
+            "created_at",
+            postgresql_where=text("status = 'RESERVED'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
     )
-    project_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), index=True
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("writing_runs.id", ondelete="SET NULL")
     )
+    chapter_number: Mapped[int | None] = mapped_column(Integer)
+    # Attempts of the same call share call_id.
+    call_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    attempt_no: Mapped[int] = mapped_column(Integer)
+    role: Mapped[str] = mapped_column(String(16))
+    provider: Mapped[str] = mapped_column(String(40))
+    model_requested: Mapped[str] = mapped_column(String(80))
+    model_returned: Mapped[str | None] = mapped_column(String(80))
+    purpose: Mapped[str] = mapped_column(String(40), server_default="")
+    params_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb"), default=dict
+    )
+    tokens_in: Mapped[int | None] = mapped_column(Integer)
+    tokens_in_cached: Mapped[int | None] = mapped_column(Integer)
+    tokens_out: Mapped[int | None] = mapped_column(Integer)
+    usage_estimated: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
     reserved_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6))
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    status: Mapped[str] = mapped_column(String(16))
+    finish_reason: Mapped[str | None] = mapped_column(String(40))
+    error_detail: Mapped[str | None] = mapped_column(String(120))
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+    provider_request_id: Mapped[str | None] = mapped_column(String(120))
+    system_fingerprint: Mapped[str | None] = mapped_column(String(120))
+    request_sha256: Mapped[str | None] = mapped_column(String(64))
+    response_sha256: Mapped[str | None] = mapped_column(String(64))
+    egress_event_id: Mapped[int | None] = mapped_column(BigInteger)
+    release_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_RELEASE))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class CallCheckpoint(Base):
+    """An answer received while writing a chapter that is not finished yet.
+
+    Deleted with the chapter's scene drafts.
+    """
+
+    __tablename__ = "call_checkpoints"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey(_FK_PROJECT, ondelete="CASCADE"), primary_key=True
+    )
+    chapter_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    request_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    response_sha256: Mapped[str] = mapped_column(String(64))
+    finish_reason: Mapped[str] = mapped_column(String(40))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChapterRevision(Base):
+    """What a chapter said before a correction. Rows are only ever added."""
+
+    __tablename__ = "chapter_revisions"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "chapter_number", "revision", name="uq_chapter_revisions_project_id"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    chapter_number: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String(300))
+    body: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str] = mapped_column(String(300), server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CanonBranch(Base):
+    """A line of the story's canon. Today every story has one, ``main``."""
+
+    __tablename__ = "canon_branches"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", name="uq_canon_branches_project_id"),
+        CheckConstraint("kind IN ('ORIGINAL','CONTINUATION')", name="kind_valid"),
+        CheckConstraint("approval_policy IN ('HUMAN','AUTO_GATED')", name="policy_valid"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(16))
+    name: Mapped[str] = mapped_column(String(80), server_default="main")
+    approval_policy: Mapped[str] = mapped_column(String(16), server_default="AUTO_GATED")
+    head_seq: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class CanonCommit(Base):
+    """One change to the canon and who approved it. Rows are only ever added."""
+
+    __tablename__ = "canon_commits"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "seq", name="uq_canon_commits_branch_id"),
+        CheckConstraint(
+            "kind IN ('IMPORT','CHAPTER','CORRECTION','RETCON','DECISION')", name="kind_valid"
+        ),
+        CheckConstraint(
+            "approval_mode IN ('HUMAN','AUTO_GATED','IMPORT','LEGACY_AUTO')", name="mode_valid"
+        ),
+        CheckConstraint("approval_mode <> 'HUMAN' OR approved_by IS NOT NULL", name="human_named"),
+        Index(
+            "uq_canon_commits_one_per_draft",
+            "draft_id",
+            unique=True,
+            postgresql_where=text("draft_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    branch_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("canon_branches.id", ondelete="CASCADE")
+    )
+    seq: Mapped[int] = mapped_column(BigInteger)
+    parent_commit_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(16))
+    approval_mode: Mapped[str] = mapped_column(String(16))
+    approved_by: Mapped[str | None] = mapped_column(String(80))
+    chapter_number: Mapped[int | None] = mapped_column(Integer)
+    release_id: Mapped[str | None] = mapped_column(String(64))
+    draft_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
+    content_sha256: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Draft(Base):
+    """A chapter as it was reviewed: what a decision is made on."""
+
+    __tablename__ = "drafts"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('REVIEWING','HUMAN_REVIEW','ACCEPTED','REJECTED','SUPERSEDED')",
+            name="status_valid",
+        ),
+        Index(
+            "uq_drafts_one_open",
+            "project_id",
+            "chapter_number",
+            unique=True,
+            postgresql_where=text("status IN ('REVIEWING','HUMAN_REVIEW')"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    chapter_number: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16))
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    draft_sha256: Mapped[str] = mapped_column(String(64))
+    delta_sha256: Mapped[str] = mapped_column(String(64))
+    release_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Finding(Base):
+    """Something a check found in a draft."""
+
+    __tablename__ = "findings"
+    __table_args__ = (
+        CheckConstraint("severity IN ('BLOCKER','WARNING')", name="severity_valid"),
+        CheckConstraint("status IN ('OPEN','DISMISSED_BY_USER')", name="status_valid"),
+        CheckConstraint(
+            "status = 'OPEN' OR code NOT IN "
+            "('judge_failed','review.unavailable','review.schema_invalid')",
+            name="not_dismissable",
+        ),
+        Index("ix_findings_draft_id", "draft_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
+    code: Mapped[str] = mapped_column(String(80))
+    severity: Mapped[str] = mapped_column(String(16))
+    detail: Mapped[str] = mapped_column(Text, server_default="")
+    status: Mapped[str] = mapped_column(String(24), server_default="OPEN")
+    reason: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Approval(Base):
+    """A person's decision, locked to the exact text and canon changes they saw."""
+
+    __tablename__ = "approvals"
+    __table_args__ = (CheckConstraint("decision IN ('APPROVE','REJECT')", name="decision_valid"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("drafts.id", ondelete="CASCADE"))
+    decision: Mapped[str] = mapped_column(String(16))
+    draft_sha256: Mapped[str] = mapped_column(String(64))
+    delta_sha256: Mapped[str] = mapped_column(String(64))
+    actor: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PlanningArtifact(Base):
+    """Something produced while planning that the owner may choose from."""
+
+    __tablename__ = "planning_artifacts"
+    __table_args__ = (Index("ix_planning_artifacts_project_id", "project_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()")
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey(_FK_PROJECT, ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(32))
+    chapter_number: Mapped[int] = mapped_column(Integer)
+    content_json: Mapped[dict[str, Any]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

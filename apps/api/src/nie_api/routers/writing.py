@@ -17,12 +17,21 @@ from nie_api.dependencies import (
 from nie_core.config import Settings
 from nie_core.schemas.writing import (
     BibleOut,
+    CanonCommitOut,
+    ChapterCorrection,
     ChapterItem,
     ChapterOut,
+    ChapterRevisionOut,
     DecisionOut,
+    DirectionChoice,
+    DraftOut,
     HeldDecision,
+    InvocationOut,
+    MergeRequest,
+    ProfileOut,
     ProjectOut,
     ProviderOut,
+    ReleaseOut,
     RightsGrantCreate,
     RightsGrantOut,
     RightsRevokedOut,
@@ -64,9 +73,13 @@ def get_project(
 
 @router.post("/projects/{project_id}/runs", response_model=RunOut, status_code=201)
 def start_run(
-    project_id: uuid.UUID, body: RunCreate, session: Session = Depends(get_session)
+    project_id: uuid.UUID,
+    body: RunCreate,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
 ) -> RunOut:
-    return service.start_run(session, project_id, body.chapters)
+    host = None if settings.llm_provider == "mock" else _provider_host(settings)
+    return service.start_run(session, project_id, body.chapters, provider=host)
 
 
 @router.post("/projects/{project_id}/runs/cancel", response_model=RunOut)
@@ -82,7 +95,7 @@ def cancel_run(
 def resolve_held(
     project_id: uuid.UUID, body: HeldDecision, session: Session = Depends(get_session)
 ) -> RunOut:
-    return service.resolve_held(session, project_id, body.action)
+    return service.resolve_held(session, project_id, body.action, body.note)
 
 
 @router.delete("/projects/{project_id}/chapters/{number}", status_code=204)
@@ -133,11 +146,129 @@ def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) ->
     return service.bible(session, project_id)
 
 
+# The API has no login: like the rights writes, refuse what another origin could send.
+@router.put(
+    "/projects/{project_id}/chapters/{number}",
+    response_model=ChapterOut,
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def correct_chapter(
+    project_id: uuid.UUID,
+    body: ChapterCorrection,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> ChapterOut:
+    return service.correct_chapter(session, project_id, number, body)
+
+
+@router.get(
+    "/projects/{project_id}/chapters/{number}/revisions", response_model=list[ChapterRevisionOut]
+)
+def get_chapter_revisions(
+    project_id: uuid.UUID,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> list[ChapterRevisionOut]:
+    return service.chapter_revisions(session, project_id, number)
+
+
+@router.get("/projects/{project_id}/chapters/{number}/trace", response_model=list[InvocationOut])
+def get_chapter_trace(
+    project_id: uuid.UUID, number: int, session: Session = Depends(get_session)
+) -> list[InvocationOut]:
+    return service.chapter_trace(session, project_id, number)
+
+
+@router.get("/projects/{project_id}/canon/commits", response_model=list[CanonCommitOut])
+def get_canon_commits(
+    project_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[CanonCommitOut]:
+    return service.canon_commits(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/directions",
+    status_code=204,
+    dependencies=[Depends(require_same_origin)],
+)
+def request_directions(project_id: uuid.UUID, session: Session = Depends(get_session)) -> None:
+    service.request_directions(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/runs/direction",
+    response_model=RunOut,
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def choose_direction(
+    project_id: uuid.UUID, body: DirectionChoice, session: Session = Depends(get_session)
+) -> RunOut:
+    return service.choose_direction(session, project_id, body.pick, body.note)
+
+
+@router.post(
+    "/projects/{project_id}/assertions/{assertion_id}/retract",
+    response_model=list[ProfileOut],
+    dependencies=[Depends(require_same_origin)],
+)
+def retract_fact(
+    project_id: uuid.UUID, assertion_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[ProfileOut]:
+    return service.retract_fact(session, project_id, assertion_id)
+
+
+@router.get("/projects/{project_id}/entities", response_model=list[ProfileOut])
+def list_profiles(
+    project_id: uuid.UUID, session: Session = Depends(get_session)
+) -> list[ProfileOut]:
+    return service.list_profiles(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/entities/{entity_id}/merge",
+    response_model=list[ProfileOut],
+    dependencies=[Depends(require_same_origin), Depends(require_json)],
+)
+def merge_profiles(
+    project_id: uuid.UUID,
+    entity_id: uuid.UUID,
+    body: MergeRequest,
+    session: Session = Depends(get_session),
+) -> list[ProfileOut]:
+    return service.merge_profiles(session, project_id, entity_id, body.into_id)
+
+
+@router.get("/projects/{project_id}/drafts", response_model=list[DraftOut])
+def list_drafts(project_id: uuid.UUID, session: Session = Depends(get_session)) -> list[DraftOut]:
+    return service.list_drafts(session, project_id)
+
+
+@router.post(
+    "/projects/{project_id}/chapters/{number}/acknowledge",
+    response_model=ChapterOut,
+    dependencies=[Depends(require_same_origin)],
+)
+def acknowledge_chapter(
+    project_id: uuid.UUID,
+    number: int = Path(ge=1, le=100_000),
+    session: Session = Depends(get_session),
+) -> ChapterOut:
+    return service.acknowledge_chapter(session, project_id, number)
+
+
+@router.get("/releases/{release_id}", response_model=ReleaseOut)
+def get_release(release_id: str, session: Session = Depends(get_session)) -> ReleaseOut:
+    return service.get_release(session, release_id)
+
+
+def _provider_host(settings: Settings) -> str:
+    # The same host name OpenAICompatClient hands to the rights gate.
+    return urlparse(settings.llm_base_url).hostname or "unknown"
+
+
 @router.get("/provider", response_model=ProviderOut)
 def get_provider(settings: Settings = Depends(get_settings_dep)) -> ProviderOut:
-    # The same host name OpenAICompatClient hands to the rights gate.
-    host = urlparse(settings.llm_base_url).hostname or "unknown"
-    return ProviderOut(host=host, external=settings.llm_provider != "mock")
+    return ProviderOut(host=_provider_host(settings), external=settings.llm_provider != "mock")
 
 
 # A grant opens the gate that lets a story leave the machine, and this API has no login: the
@@ -167,6 +298,7 @@ def grant_rights(
         attestation=body.attestation,
         created_by="api",
         expires_days=body.expires_days,
+        evidence_ref=body.evidence_ref,
     )
     return RightsGrantOut.model_validate(grant)
 

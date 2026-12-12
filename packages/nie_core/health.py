@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import redis
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -31,17 +30,6 @@ def check_database(engine: Engine) -> Component:
         return Component("database", OK)
     except Exception as exc:
         return Component("database", DOWN, type(exc).__name__)
-
-
-def check_redis(url: str, timeout: float = 1.0) -> Component:
-    client = redis.Redis.from_url(url, socket_connect_timeout=timeout, socket_timeout=timeout)
-    try:
-        client.ping()
-        return Component("redis", OK)
-    except Exception as exc:
-        return Component("redis", DOWN, type(exc).__name__)
-    finally:
-        client.close()
 
 
 def check_worker(engine: Engine, stale_seconds: float) -> Component:
@@ -76,7 +64,6 @@ def run_checks(engine: Engine, settings: Settings) -> list[Component]:
     return [
         Component("api", OK),
         check_database(engine),
-        check_redis(settings.redis_url),
         check_worker(engine, settings.worker_stale_seconds),
         check_models(settings),
     ]
@@ -93,4 +80,4 @@ def overall_status(components: list[Component]) -> str:
 
 def is_ready(components: list[Component]) -> bool:
     by_name = {c.name: c for c in components}
-    return by_name["database"].status == OK and by_name["redis"].status == OK
+    return by_name["database"].status == OK

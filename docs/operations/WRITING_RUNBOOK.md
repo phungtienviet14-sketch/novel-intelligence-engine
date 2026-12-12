@@ -36,6 +36,7 @@ command line:
 
 ```powershell
 docker compose exec api python -m nie_core.rights_cli grant <story-id> --provider api.deepseek.com --basis OWN_WORK --attest "I am the author of this story"
+docker compose exec api python -m nie_core.rights_cli status <story-id>
 docker compose exec api python -m nie_core.rights_cli revoke <story-id>
 ```
 
@@ -60,6 +61,7 @@ pipeline, gates and storage are exercised. Switch back to `openai_compat` for re
 | `active` | worker is writing | wait |
 | `idle` | target reached or run cancelled | start another run |
 | `budget_exhausted` | next call could pass the story's budget or the total ceiling | see "Budget" below |
+| run `waiting_for_input` | a chapter failed review, or the right to send was withdrawn | decide on the chapter in the reader; or record the right again and press run |
 | `failed` | see the error under the run | bad/missing key, no balance, or repeated errors; fix and run again |
 
 ## Budget
@@ -69,6 +71,12 @@ budget of their own and follow it, so to continue after `budget_exhausted`: rais
 `.env`, run `docker compose up -d`, and start the run again. A story created through the API
 with an explicit `budget_usd` keeps that smaller limit.
 
+Every attempt of a model call is one row in `model_invocations`, written before the request is
+sent. An attempt that failed but may have been billed (timeout, server error, unreadable answer,
+or a process that died) counts at its worst-case price with status `OUTCOME_UNKNOWN`, so the
+total can read higher than the provider's invoice, never lower. Check the provider's own page
+for the real bill. `llm_usage` is the old table, kept read-only and no longer written.
+
 With the least-privilege role on (below), the database also stores this ceiling and applies the
 smaller of the two. `docker compose up -d` updates it; for processes run directly on this machine
 run `.\scripts\dev.ps1 migrate` after changing the value.
@@ -76,7 +84,7 @@ run `.\scripts\dev.ps1 migrate` after changing the value.
 ## Least-privilege database role (optional)
 
 By default the app connects as the database owner and could rewrite its own spend. With the role
-on, the API and worker connect as `nie_app`: the ledger (`llm_usage`, `budget_reservations`,
+on, the API and worker connect as `nie_app`: the ledger (`model_invocations`, `llm_usage`,
 `budget_account`) is read-only for it and is written only through database functions, spend
 and egress records cannot be deleted, and it cannot change the schema.
 
@@ -120,11 +128,29 @@ requests with other `Host` headers get HTTP 400.
 
 Nothing needs manual repair. If the worker or machine stops mid-chapter, restart the stack.
 The unfinished run is picked up again after its heartbeat goes stale (2 minutes) and resumes
-from the last accepted scene.
+from the last accepted scene. Answers already received for the unfinished chapter are kept
+(`call_checkpoints`) and reused, so at most the call that was in flight is paid again. A chapter
+that failed for a reason other than the network is asked from scratch.
+
+## Backup and restore
+
+`.\scripts\backup.ps1 -Destination <folder on another disk>` dumps the database and copies
+`data/originals` and `data/artifacts`. `.\scripts\restore-drill.ps1 -Snapshot <folder>\snapshots\<stamp>`
+restores that dump into a temporary database, checks row counts and file hashes, and drops it
+again. Run the drill about once a month. Old snapshots are never deleted by these scripts.
 
 ## Where things are
 
 - Cost per role and model: `GET /api/v1/writing/projects/{id}/usage`
 - Why a choice was made: decision log in the reader or `/decisions`
+- What was reviewed and decided: `/drafts` (findings, dismissals), `/canon/commits` (who approved each change)
+- Fix wording in a written chapter: "Sửa chương" in the reader, or `PUT .../chapters/{n}`; earlier
+  texts are at `.../chapters/{n}/revisions`. Canon facts and threads are not changed by this.
+- Every model call behind a chapter: `GET /api/v1/writing/projects/{id}/chapters/{n}/trace`
+- Which code, prompts and models made a call: `release_id` in the trace, then
+  `GET /api/v1/writing/releases/{release_id}`. A changed deployment gives a new release by itself.
+- The exact prompt and answer of a call: `data/artifacts/<first 2 characters>/<hash>.json`,
+  where the hash is `request_sha256` or `response_sha256` from the trace. These files hold
+  story text; back them up with the database.
 - API docs: <http://127.0.0.1:8000/api/docs>
 - Worker logs: `docker compose logs -f worker` (JSON, secrets redacted)

@@ -63,3 +63,12 @@ phases 2-5) is postponed because writing a new novel does not need it.
   its real cost would have fit, so a few cents can stay unused.
 - Without a human, factual drift is limited only by the fact ledger and the judge. Very
   long novels will need ledger compaction (not implemented yet).
+
+## Amendment (2026-12-11, migration `0009`)
+
+The ledger is now `model_invocations`, one row per attempt, held as `RESERVED` before the request
+and settled once (`OK`, `ERROR` for unbilled failures, `OUTCOME_UNKNOWN` for possibly billed ones,
+at the worst case). It replaces `budget_reservations` and takes over from `llm_usage`. Retries
+live in the gateway, so each one is gated, held and recorded. Prompts and answers are stored by
+hash under `NIE_DATA_ROOT/artifacts`.
+

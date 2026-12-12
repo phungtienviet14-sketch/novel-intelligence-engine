@@ -1,18 +1,36 @@
 """Importing this package registers every model on ``Base.metadata``."""
 
+from nie_core.db.models.evaluation import EvaluationPair, EvaluationRating
+from nie_core.db.models.knowledge import (
+    Assertion,
+    Entity,
+    EntityAlias,
+    EntityMerge,
+    EvidenceRef,
+)
 from nie_core.db.models.projects import NovelProject, NovelSource, SourceRevision
 from nie_core.db.models.source import SourceChapter, SourceNote
 from nie_core.db.models.system import WorkerHeartbeat
 from nie_core.db.models.writing import (
+    Approval,
     BudgetAccount,
-    BudgetReservation,
+    CallCheckpoint,
+    CanonBranch,
+    CanonCommit,
     CanonFact,
     CanonThread,
     Chapter,
     ChapterPlan,
+    ChapterRevision,
     DecisionLog,
+    Draft,
     EgressEvent,
+    Finding,
+    HarnessRelease,
     LlmUsage,
+    ModelInvocation,
+    PlanningArtifact,
+    ReleaseChannel,
     RightsGrant,
     SceneDraft,
     WritingProject,
@@ -20,16 +38,33 @@ from nie_core.db.models.writing import (
 )
 
 __all__ = [
+    "Approval",
+    "Assertion",
+    "Entity",
+    "EntityAlias",
+    "EntityMerge",
+    "EvidenceRef",
+    "EvaluationPair",
+    "EvaluationRating",
     "BudgetAccount",
-    "BudgetReservation",
+    "CallCheckpoint",
+    "CanonBranch",
+    "CanonCommit",
     "EgressEvent",
     "RightsGrant",
     "CanonFact",
     "CanonThread",
     "Chapter",
     "ChapterPlan",
+    "ChapterRevision",
+    "Draft",
+    "Finding",
     "DecisionLog",
     "LlmUsage",
+    "ModelInvocation",
+    "HarnessRelease",
+    "PlanningArtifact",
+    "ReleaseChannel",
     "NovelProject",
     "NovelSource",
     "SceneDraft",

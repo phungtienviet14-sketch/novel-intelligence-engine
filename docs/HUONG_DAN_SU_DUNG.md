@@ -88,7 +88,7 @@ Mặc định không nội dung nào được gửi ra ngoài máy. Trước l�
 **Cách dễ nhất, ngay trên trang đọc:** chọn truyện, tìm khối **Quyền gửi nội dung** ở cột trái.
 
 - Truyện bạn tự sáng tác: tick **Tôi là tác giả truyện này**, chọn thời hạn, bấm **Cho phép gửi tới …**.
-- Truyện viết tiếp từ sách đã nạp: chọn bạn được phép theo cách nào, ghi ai cho phép, bằng cách nào, ngày nào, rồi tick lời cam đoan. Nếu không được người giữ bản quyền cho phép thì đừng điền.
+- Truyện viết tiếp từ sách đã nạp: chọn bạn được phép theo cách nào, ghi ai cho phép, bằng cách nào, ngày nào, và bằng chứng lưu ở đâu (bắt buộc với *giấy phép* và *cho phép bằng văn bản*), rồi tick lời cam đoan. Nếu không được người giữ bản quyền cho phép thì đừng điền.
 - Muốn rút lại: bấm **Thu hồi quyền**.
 
 **Cách khác, bằng lệnh:** dán khối sau vào PowerShell 7 (đổi tên truyện và lời xác nhận cho đúng):
@@ -110,6 +110,7 @@ Invoke-RestMethod $quyen -Method Post -ContentType "application/json; charset=ut
 | `basis` | `OWN_WORK` (truyện của bạn), `LICENSE` (có giấy phép), `PUBLIC_DOMAIN` (đã thuộc về công chúng), `WRITTEN_PERMISSION` (được cho phép bằng văn bản), `RESEARCH_EXCEPTION` (ngoại lệ cho nghiên cứu). Truyện viết tiếp từ sách đã nạp **không** được chọn `OWN_WORK` |
 | `providers` | Tên máy chủ trong `NIE_LLM_BASE_URL`, không kèm `https://` hay đường dẫn. Mặc định `api.deepseek.com` |
 | `attestation` | Lời xác nhận của bạn, ít nhất 10 ký tự không tính khoảng trắng |
+| `evidence_ref` | Bắt buộc với `LICENSE` và `WRITTEN_PERMISSION`: tên tệp, thư hoặc đường dẫn nơi lưu bằng chứng |
 | `expires_days` | Không bắt buộc: số ngày quyền còn hiệu lực (1–3650). Bỏ trống thì đến khi bạn thu hồi |
 
 Xem các quyền đã ghi (`active` là còn hiệu lực) và thu hồi (dùng lại `$quyen` ở trên):
@@ -119,7 +120,7 @@ Invoke-RestMethod $quyen
 Invoke-RestMethod $quyen -Method Delete
 ```
 
-Thu hồi chặn từ lệnh gọi AI kế tiếp; phần đã gửi đi thì không lấy lại được. Trang web khác mở trong trình duyệt không thể ghi hay thu hồi quyền thay bạn.
+Thu hồi chặn từ lệnh gọi AI kế tiếp; phần đã gửi đi thì không lấy lại được. Lượt đang viết sẽ chuyển sang **chờ bạn** chứ không mất: ghi lại quyền rồi bấm **Viết đến chương này** là viết tiếp. Trang web khác mở trong trình duyệt không thể ghi hay thu hồi quyền thay bạn.
 
 ### Chạy
 
@@ -150,9 +151,19 @@ Cột trái cho biết:
 - **Chi phí:** đã dùng / trần. Số này tính theo giá giờ cao điểm, không trừ giảm giá cache, nên thường cao hơn hóa đơn thật.
 - **Nhật ký quyết định:** hệ thống đã chọn gì, sửa gì và vì sao.
 
+Thấy lỗi chính tả hay câu gượng thì mở chương, bấm **Sửa chương** ở cuối, sửa rồi **Lưu**. Bản cũ vẫn được giữ. Chỉ nên sửa câu chữ: những sự kiện hệ thống đã ghi nhớ từ chương đó không đổi theo, nên nếu muốn đổi tình tiết thì bỏ chương và viết lại.
+
+Nút **Hồ sơ nhân vật** liệt kê những gì các chương đã nói về từng người, từng nơi, kèm câu trích trong chương. Nếu một người bị ghi thành hai mục (hai tên khác nhau), chọn **Gộp vào…** ở mục thừa. Khi viết chương mới, hồ sơ của những ai có trong dàn ý được đưa cho model. Mỗi chương tốn thêm một lượt gọi model giám khảo để lập hồ sơ.
+
+**Chọn hướng truyện.** Khi tạo truyện, tick "Cho tôi chọn hướng truyện trước khi viết"; hoặc giữa chừng bấm **Xin hướng đi mới**. Truyện sẽ dừng trước chương kế tiếp, đưa ra 3 hướng. Chọn một hướng (có thể thêm ý của bạn) và truyện viết tiếp theo hướng đó. Việc này tốn thêm một lượt gọi model. Khi viết lại chương bị giữ, bạn có thể ghi điều muốn khác đi. Trong **Hồ sơ nhân vật**, bấm **Gỡ (ghi sai)** để bỏ một điều không đúng.
+
+**Chấm so sánh mù và số liệu chất lượng.** Nút **Chấm so sánh mù** cho bạn đọc hai bản không có nhãn, ở thứ tự ngẫu nhiên, rồi chọn bản hay hơn. Muốn so sánh hai cách viết, tạo cặp bằng POST `/api/v1/writing/projects/<id>/study/pairs` (case_label, arm_a, arm_b, text_a, text_b). Dưới 30 lượt chấm mỗi nhóm thì trang tự ghi rằng chưa kết luận được. Cùng trang có số liệu đọc từ sổ chi phí, không tốn thêm tiền.
+
 ## 7. Chương có cờ ⚑
 
-Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái "chờ quyết định" để bạn nhận chương (gắn cờ ⚑), bắt viết lại, hoặc huỷ. Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+Mỗi chương được kiểm tra tự động và sửa tối đa 2 lần. Nếu vẫn chưa đạt (hoặc giám khảo không trả lời được), hệ thống **không** đưa chương vào truyện: lượt chạy dừng ở trạng thái **chờ bạn**. Cột trái hiện lý do, những điều truyện sẽ ghi nhớ nếu bạn nhận chương, và các nút **Đọc bản nháp**, **Nhận chương này** (gắn cờ ⚑), **Viết lại chương**; muốn huỷ thì bấm **Dừng lượt chạy**. Nếu giám khảo không trả lời được thì chương **chưa được kiểm duyệt** nên không nhận được: thay vào đó có nút **Kiểm duyệt lại** (chạy lại giám khảo trên chính chương đó, không viết lại). Chương cuối đã nhận có thể bị loại lại; các sự kiện và mạch truyện của nó được hoàn tác. Cuối chương có mục **Cờ tự động** ghi lý do: dòng đỏ là lỗi nặng, dòng thường chỉ là nhắc nhở.
+
+Khi bạn bấm **Nhận chương này**, sự kiện và mạch truyện của chương được dùng cho các chương sau như bình thường, vì bạn đã quyết. Chương có cờ ⚑ được viết từ trước mà chưa ai nhận thì vẫn nằm trong truyện (các chương sau đọc tóm tắt và đoạn cuối của nó), nhưng **sự kiện và mạch truyện** của nó không được đưa cho model; mở chương đó và bấm **Công nhận chương này** nếu bạn đồng ý với nội dung.
 
 ![Chương bị gắn cờ và lý do](images/05-chuong-co-co.png)
 
@@ -228,14 +239,18 @@ docker compose stop
 
 Lệnh này có thể mất tới 90 giây để bộ viết dừng gọn. Mở lại bằng `docker compose up -d`; lượt đang viết dở sẽ tự chạy tiếp.
 
-Sao lưu toàn bộ truyện (chạy lần lượt hai lệnh):
+Sao lưu toàn bộ truyện, sách đã nạp và nội dung đã gửi cho AI. Chạy trong thư mục dự án; `D:\nie-backup` là nơi bạn muốn để bản sao, nên là ổ đĩa khác:
 
 ```powershell
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" -f /tmp/nie.dump'
+.\scripts\backup.ps1 -Destination D:\nie-backup
 ```
 
+Mỗi lần chạy tạo thêm một thư mục trong `D:\nie-backup\snapshots`. Tệp `.env` và khóa API không được chép.
+
+Thỉnh thoảng thử xem bản sao còn khôi phục được không (dữ liệu thật không bị đụng tới). Lệnh này kiểm tra bản mới nhất:
+
 ```powershell
-docker compose cp postgres:/tmp/nie.dump "$HOME\Documents\nie-backup.dump"
+.\scripts\restore-drill.ps1 -Snapshot (Get-ChildItem D:\nie-backup\snapshots -Directory | Sort-Object Name | Select-Object -Last 1).FullName
 ```
 
 **Cảnh báo:** đừng chạy `docker compose down -v`. Tùy chọn `-v` xóa sạch toàn bộ truyện đã viết.

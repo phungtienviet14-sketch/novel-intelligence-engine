@@ -11,6 +11,7 @@ import threading
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Any
 
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
@@ -20,17 +21,20 @@ from nie_core.db.models import WritingProject, WritingRun
 from nie_core.domain.enums import RunStatus, WritingStatus
 from nie_core.llm.budget import BudgetedLlm, effective_budget
 from nie_core.llm.factory import make_client
+from nie_core.llm.rights import RightsDenied
 from nie_core.llm.types import (
     BudgetExceeded,
     LeaseLost,
     LlmClient,
     LlmFatalError,
+    LlmTransientError,
     RunCancelled,
     RunInterrupted,
 )
 from nie_core.logging import redact
+from nie_core.releases import current_release
 from nie_core.writing import store
-from nie_core.writing.engine import ChapterHeld, WritingEngine
+from nie_core.writing.engine import ChapterHeld, DirectionNeeded, WritingEngine
 
 logger = logging.getLogger("nie_runner")
 
@@ -136,16 +140,34 @@ def _finish(
 def _hold(
     session_factory: sessionmaker[Session],
     run_id: uuid.UUID,
-    held: ChapterHeld,
+    number: int,
+    payload: dict[str, Any],
     epoch: int | None = None,
 ) -> None:
-    """Park the run until the owner decides what to do with the failed chapter."""
+    """Park the run until the owner decides: a chapter that failed review, or a direction."""
     with session_factory() as session:
         run = session.get(WritingRun, run_id)
         if run is None or (epoch is not None and run.lease_epoch != epoch):
             return
         run.status = RunStatus.WAITING_FOR_INPUT.value
-        run.held_chapter_json = {"number": held.number, **held.payload}
+        run.held_chapter_json = {"number": number, **payload}
+        run.heartbeat_at = func.now()
+        project = session.get(WritingProject, run.project_id)
+        if project is not None:
+            project.status = WritingStatus.IDLE.value
+        session.commit()
+
+
+def _wait_for_rights(
+    session_factory: sessionmaker[Session], run_id: uuid.UUID, message: str, epoch: int
+) -> None:
+    """Park the run, not cancel it: starting it again after a new grant resumes the work."""
+    with session_factory() as session:
+        run = session.get(WritingRun, run_id)
+        if run is None or run.lease_epoch != epoch:
+            return
+        run.status = RunStatus.WAITING_FOR_INPUT.value
+        run.error = redact(message)[:2000]
         run.heartbeat_at = func.now()
         project = session.get(WritingProject, run.project_id)
         if project is not None:
@@ -231,6 +253,19 @@ def execute_run(
         fail(str(exc))
         return
 
+    try:
+        release_id = current_release(session_factory, settings)
+    except OSError as exc:  # the data folder cannot be written
+        fail(f"Không ghi được bản phát hành: {type(exc).__name__}")
+        return
+    with session_factory() as session:
+        session.execute(
+            update(WritingRun)
+            .where(WritingRun.id == run_id, WritingRun.lease_epoch == held_epoch)
+            .values(release_id=release_id)
+        )
+        session.commit()
+
     llm = BudgetedLlm(
         llm_client,
         session_factory,
@@ -238,6 +273,8 @@ def execute_run(
         project_id,
         budget_usd=budget,
         before_call=_heartbeat_hook(session_factory, run_id, held_epoch, stop_event),
+        run_id=run_id,
+        release_id=release_id,
     )
     engine = WritingEngine(
         session_factory,
@@ -273,7 +310,12 @@ def execute_run(
                 )
                 return
             except ChapterHeld as held:
-                _hold(session_factory, run_id, held, held_epoch)
+                _hold(session_factory, run_id, held.number, held.payload, held_epoch)
+                return
+            except DirectionNeeded as asked:
+                _hold(
+                    session_factory, run_id, asked.number, {"directions": asked.options}, held_epoch
+                )
                 return
             except RunCancelled:
                 _finish(
@@ -293,6 +335,10 @@ def execute_run(
                     session_factory, run_id, held_epoch
                 )  # scene drafts are kept; another start resumes
                 return
+            except RightsDenied as exc:
+                engine.log("blocked_rights", str(exc), number)
+                _wait_for_rights(session_factory, run_id, str(exc), held_epoch)
+                return
             except LlmFatalError as exc:
                 engine.log("run_error", f"Lỗi không thể thử lại: {exc}", number)
                 fail(str(exc))
@@ -304,6 +350,12 @@ def execute_run(
                     "chapter attempt failed", extra={"chapter": number, "attempt": attempts}
                 )
                 engine.log("retry", f"Lần {attempts} thất bại: {message}", number)
+                if isinstance(exc, LlmTransientError):
+                    llm.rewind()  # the network failed, not the answers: reuse them
+                else:
+                    with session_factory() as session:
+                        store.clear_checkpoints(session, project_id, number)
+                        session.commit()
                 if attempts >= MAX_CHAPTER_ATTEMPTS:
                     fail(f"Chương {number} thất bại sau {attempts} lần: {message}")
                     return

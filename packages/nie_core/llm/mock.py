@@ -180,6 +180,33 @@ def default_responder(model: str, messages: list[dict[str, str]]) -> str:
         return json.dumps({"chapters": chapters}, ensure_ascii=False)
     if task == "scene":
         return make_prose(rng, 600)
+    if task == "extract":
+        found = _TEXT.search(messages[-1]["content"])
+        quote = " ".join(found.group(1).split())[:60] if found else ""
+        return json.dumps(
+            {
+                "entities": [{"name": "Lâm", "type": "CHARACTER", "aliases": []}],
+                "assertions": [
+                    {
+                        "subject": "Lâm",
+                        "predicate": "tình trạng",
+                        "value": "đang đi",
+                        "quote": quote,
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+    if task == "directions":
+        return json.dumps(
+            {
+                "directions": [
+                    {"title": f"Hướng {i}", "summary": f"Tóm tắt hướng {i}.", "stakes": "được mất"}
+                    for i in (1, 2, 3)
+                ]
+            },
+            ensure_ascii=False,
+        )
     if task == "pair":
         return json.dumps({"winner": "1", "reason": "giả lập"}, ensure_ascii=False)
     if task == "edit":
@@ -217,10 +244,7 @@ class MockLlm:
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
-        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult:
-        if before_attempt is not None:
-            before_attempt()
         self.calls.append((task_of(messages), model))
         text = self.responder(model, messages)
         prompt_chars = sum(len(m["content"]) for m in messages)

@@ -35,6 +35,8 @@ class BriefIn(BaseModel):
     tone: str | None = Field(default=None, max_length=1000)
     wants: str | None = Field(default=None, max_length=2000)
     avoids: str | None = Field(default=None, max_length=2000)
+    # Stop before the first chapter and let the owner pick where the story goes.
+    choose_direction: bool = False
 
 
 class WritingProjectCreate(BaseModel):
@@ -65,10 +67,39 @@ class HeldChapterOut(BaseModel):
     title: str
     body: str
     issues: list[dict[str, Any]]
+    # False when a review never happened: it can only be run again, or the chapter rewritten.
+    can_accept: bool
+    facts: list[str]
+    threads_opened: list[str]
 
 
 class HeldDecision(BaseModel):
-    action: Literal["accept", "rewrite"]
+    action: Literal["accept", "rewrite", "recheck"]
+    # With "rewrite": what should be different this time.
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        return value.replace("\x00", "").strip()
+
+
+class DirectionOut(BaseModel):
+    title: str
+    summary: str
+    stakes: str = ""
+
+
+class DirectionChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pick: int = Field(ge=0, le=3)
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        return value.replace("\x00", "").strip()
 
 
 class RunOut(BaseModel):
@@ -81,6 +112,8 @@ class RunOut(BaseModel):
     created_at: datetime
     finished_at: datetime | None
     held_chapter: HeldChapterOut | None = None
+    # Set while the run waits for the owner to pick where the story goes.
+    directions: list[DirectionOut] | None = None
 
 
 class ProjectOut(BaseModel):
@@ -115,6 +148,8 @@ class ChapterOut(ChapterItem):
     body: str
     summary: str
     issues: list[dict[str, Any]]
+    # Written with flags nobody has accepted: its facts are not given to the model.
+    canon_excluded: bool
 
 
 class DecisionOut(BaseModel):
@@ -151,6 +186,8 @@ class RightsGrantCreate(BaseModel):
     basis: RightsBasis
     providers: list[Hostname] = Field(min_length=1, max_length=10)
     attestation: str = Field(max_length=2000)
+    # Required for LICENSE and WRITTEN_PERMISSION: where the proof is kept.
+    evidence_ref: str | None = Field(default=None, max_length=1000)
     # Omit for a grant that lasts until it is revoked.
     expires_days: int | None = Field(default=None, ge=1, le=3650, strict=True)
 
@@ -163,6 +200,13 @@ class RightsGrantCreate(BaseModel):
             raise ValueError("Lời xác nhận cần ít nhất 10 ký tự không phải khoảng trắng.")
         return value
 
+    @field_validator("evidence_ref")
+    @classmethod
+    def _evidence_is_storable(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("Nơi lưu bằng chứng chứa ký tự không hợp lệ.")
+        return value
+
 
 class RightsGrantOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -172,6 +216,7 @@ class RightsGrantOut(BaseModel):
     permitted_ops: list[str]
     allowed_providers: list[str]
     attestation_text: str
+    evidence_ref: str | None
     created_by: str
     created_at: datetime
     expires_at: datetime | None
@@ -194,3 +239,124 @@ class ProviderOut(BaseModel):
     # The host name a grant must list, and whether stories leave the machine at all (not in mock).
     host: str
     external: bool
+
+
+class InvocationOut(BaseModel):
+    """One attempt of a model call. Prompt and answer stay on disk, named by their hashes."""
+
+    model_config = ConfigDict(from_attributes=True, protected_namespaces=())
+
+    id: uuid.UUID
+    call_id: uuid.UUID
+    attempt_no: int
+    run_id: uuid.UUID | None
+    role: str
+    purpose: str
+    provider: str
+    model_requested: str
+    model_returned: str | None
+    status: str
+    finish_reason: str | None
+    error_detail: str | None
+    tokens_in: int | None
+    tokens_out: int | None
+    reserved_usd: float
+    cost_usd: float | None
+    latency_ms: int | None
+    request_sha256: str | None
+    response_sha256: str | None
+    release_id: str | None
+    created_at: datetime
+
+
+class ReleaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    release_id: str
+    manifest_json: dict[str, Any]
+    created_at: datetime
+
+
+class ChapterCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=200_000)
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    reason: str = Field(default="", max_length=300)
+
+    @field_validator("body", "title", "reason")
+    @classmethod
+    def _storable(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:  # PostgreSQL text cannot hold it
+            raise ValueError("Văn bản chứa ký tự không hợp lệ.")
+        return value
+
+
+class ChapterRevisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    revision: int
+    title: str
+    body: str
+    reason: str
+    created_at: datetime
+
+
+class CanonCommitOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    seq: int
+    kind: str
+    approval_mode: str
+    approved_by: str | None
+    chapter_number: int | None
+    release_id: str | None
+    content_sha256: str
+    created_at: datetime
+
+
+class FindingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str
+    severity: str
+    detail: str
+    status: str
+    reason: str | None
+
+
+class DraftOut(BaseModel):
+    id: uuid.UUID
+    chapter_number: int
+    status: str
+    title: str
+    draft_sha256: str
+    created_at: datetime
+    decided_at: datetime | None
+    findings: list[FindingOut]
+
+
+class ProfileFactOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    predicate: str
+    value: str
+    chapter_number: int
+    quote: str
+
+
+class ProfileOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    type: str
+    name: str
+    aliases: list[str]
+    facts: list[ProfileFactOut]
+
+
+class MergeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    into_id: uuid.UUID

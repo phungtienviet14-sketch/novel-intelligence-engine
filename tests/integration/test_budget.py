@@ -1,9 +1,10 @@
+import uuid
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
 
-from nie_core.db.models import LlmUsage
+from nie_core.db.models import ModelInvocation
 from nie_core.db.session import make_session_factory
 from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.mock import MockLlm
@@ -30,14 +31,16 @@ def make_llm(engine, settings, *, budget=5.0, client=None, before_call=None):
 def add_usage(sf, pid, usd):
     with sf() as s:
         s.add(
-            LlmUsage(
+            ModelInvocation(
                 project_id=pid,
+                call_id=uuid.uuid4(),
+                attempt_no=1,
                 role="writer",
-                model="mock-writer",
-                purpose="x",
-                tokens_in=1,
-                tokens_out=1,
-                usd=Decimal(usd),
+                provider="mock",
+                model_requested="mock-writer",
+                reserved_usd=Decimal(usd),
+                cost_usd=Decimal(usd),
+                status="OK",
             )
         )
         s.commit()
@@ -47,9 +50,12 @@ def test_call_is_recorded_with_cost_and_trimmed_purpose(engine, settings):
     llm, _pid, sf = make_llm(engine, settings)
     llm.complete(role="writer", messages=MSG, max_tokens=100, purpose="p" * 80)
     with sf() as s:
-        row = s.scalar(select(LlmUsage))
-    assert row.purpose == "p" * 40 and row.model == "mock-writer" and row.role == "writer"
-    assert float(row.usd) == pytest.approx((row.tokens_in + row.tokens_out) / 1_000_000, abs=1e-6)
+        row = s.scalar(select(ModelInvocation))
+    assert row.purpose == "p" * 40 and row.model_requested == "mock-writer"
+    assert row.role == "writer" and row.status == "OK"
+    assert float(row.cost_usd) == pytest.approx(
+        (row.tokens_in + row.tokens_out) / 1_000_000, abs=1e-6
+    )
 
 
 def test_roles_map_to_models(engine, settings):
@@ -107,7 +113,8 @@ def test_failed_call_is_not_billed(engine, settings):
     with pytest.raises(LlmTransientError):
         llm.complete(role="writer", messages=MSG)
     with sf() as s:
-        assert s.scalar(select(LlmUsage)) is None
+        row = s.scalar(select(ModelInvocation))
+    assert (row.status, row.cost_usd) == ("ERROR", 0)
 
 
 def test_dry_run_with_real_model_names_costs_nothing(engine, test_database_url):
@@ -124,7 +131,8 @@ def test_dry_run_with_real_model_names_costs_nothing(engine, test_database_url):
     llm.complete(role="judge", messages=MSG)
     assert llm.total_spent_usd() == 0
     with sf() as s:
-        models = set(s.scalars(select(LlmUsage.model).where(LlmUsage.project_id == pid)))
+        query = select(ModelInvocation.model_requested).where(ModelInvocation.project_id == pid)
+        models = set(s.scalars(query))
     assert models == {"dry-run:deepseek-flash", "dry-run:deepseek-v4-pro"}
 
 

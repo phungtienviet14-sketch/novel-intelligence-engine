@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import func, select, text
 
 import nie_worker.main as worker_main
-from nie_core.db.models import DecisionLog, LlmUsage, SceneDraft, WritingProject
+from nie_core.db.models import DecisionLog, ModelInvocation, SceneDraft, WritingProject
 from nie_core.db.session import make_session_factory
 from nie_core.llm.mock import MockLlm
 from nie_core.llm.types import LlmFatalError, LlmTransientError
@@ -65,7 +65,8 @@ def test_shutdown_mid_chapter_requeues_and_resumes(engine, settings):
     resumed = MockLlm()
     execute(engine, settings, run_id, resumed)
     assert run_row(engine, run_id).status == "succeeded"
-    assert resumed.tasks("scene") == 4 and resumed.tasks("bible") == 0
+    # scene 2's first draft arrived before the shutdown: it comes back from its checkpoint
+    assert resumed.tasks("scene") == 3 and resumed.tasks("bible") == 0
 
 
 def test_cancel_during_a_chapter_keeps_the_drafts(engine, settings):
@@ -140,7 +141,11 @@ def test_budget_running_out_keeps_finished_chapters(engine, settings):
     execute(engine, settings, queue(engine, probe, 1), MockLlm())
     with sf() as s:
         one_chapter = float(
-            s.scalar(select(func.sum(LlmUsage.usd)).where(LlmUsage.project_id == probe))
+            s.scalar(
+                select(func.sum(ModelInvocation.cost_usd)).where(
+                    ModelInvocation.project_id == probe
+                )
+            )
         )
 
     pid = make_project(engine, budget=round(one_chapter * 1.6, 4))

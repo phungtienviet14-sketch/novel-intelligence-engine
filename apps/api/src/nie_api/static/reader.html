@@ -51,6 +51,7 @@
   <input name="tone" placeholder="Tông giọng (u ám / hài hước / lạnh lùng ...)">
   <input name="wants" placeholder="Điều muốn có">
   <input name="avoids" placeholder="Điều muốn tránh">
+  <label class="check"><input type="checkbox" name="choose_direction"><span>Cho tôi chọn hướng truyện trước khi viết</span></label>
   <div><button class="primary" type="submit">Tạo</button> <button type="button" id="btn-cancel-create">Đóng</button></div>
 </form>
 
@@ -105,7 +106,7 @@ function statusRow(label, value, cls) {
   return el("div", { className: "stat" }, el("span", { className: "muted", textContent: label }), el("span", { className: cls || "", textContent: value }));
 }
 const STATUS_VI = { created: "mới tạo", active: "đang viết", idle: "nghỉ", budget_exhausted: "hết ngân sách", failed: "lỗi",
-  queued: "đang chờ", running: "đang chạy", succeeded: "xong", cancelled: "đã dừng" };
+  queued: "đang chờ", running: "đang chạy", succeeded: "xong", cancelled: "đã dừng", waiting_for_input: "chờ bạn" };
 
 async function refresh() {
   if (!pid) return;
@@ -130,7 +131,20 @@ async function refresh() {
         statusRow("Viết tiếp từ", "chương " + p.first_chapter),
       );
     }
+    const people = el("button", { type: "button", textContent: "Hồ sơ nhân vật" });
+    people.onclick = () => showProfiles(p.id);
+    const ways = el("button", { type: "button", textContent: "Xin hướng đi mới" });
+    ways.onclick = async () => {
+      try {
+        await api("/projects/" + p.id + "/directions", { method: "POST" });
+        say("Trước chương kế, truyện sẽ dừng để bạn chọn hướng.", "ok");
+      } catch (err) { say(err.message, "warn"); }
+    };
+    const study = el("button", { type: "button", textContent: "Chấm so sánh mù" });
+    study.onclick = () => showStudy(p.id);
+    box.append(people, ways, study);
     if (run && run.error) box.append(el("div", { className: "warn", textContent: run.error }));
+    if (run && run.status === "waiting_for_input") box.append(...waitingPanel(p.id, run));
     if (targetFor !== pid) {
       targetFor = pid;
       $("target").value = p.first_chapter === 1 ? 5 : p.first_chapter + p.chapters_written;
@@ -148,6 +162,62 @@ async function refresh() {
     const decisions = await api("/projects/" + pid + "/decisions?limit=12");
     $("decisions").replaceChildren(...decisions.map((d) => el("div", { className: "dec", textContent: (d.chapter_number ? "ch." + d.chapter_number + " · " : "") + d.kind + ": " + d.detail })));
   } catch (e) { say(e.message, "warn"); }
+}
+
+// The owner picks where the story goes; unwritten chapters are then planned that way.
+function directionPanel(projectId, options) {
+  const note = el("textarea", { rows: 2, maxLength: 1000, ariaLabel: "Ý của bạn", placeholder: "Thêm ý của bạn (không bắt buộc)", style: "width:100%" });
+  const cards = options.map((o, i) => {
+    const b = el("button", { type: "button", textContent: "Chọn hướng này" });
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api("/projects/" + projectId + "/runs/direction", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pick: i, note: note.value.trim() }) });
+        say("Đã chọn hướng.", "ok"); refresh();
+      } catch (err) { say(err.message, "warn"); b.disabled = false; }
+    };
+    return el("div", { className: "dec" }, el("strong", { textContent: o.title }), el("div", { textContent: o.summary }),
+      el("div", { className: "muted", textContent: o.stakes }), b);
+  });
+  return [el("div", { className: "warn", textContent: "Truyện đang chờ bạn chọn hướng đi:" }), note, ...cards];
+}
+
+// A waiting run needs the owner: either a chapter failed review, or the right to send was withdrawn.
+function waitingPanel(projectId, run) {
+  if (run.directions) return directionPanel(projectId, run.directions);
+  const held = run.held_chapter;
+  if (!held) return [el("div", { className: "muted", textContent: "Ghi lại quyền ở khối bên dưới, rồi bấm “Viết đến chương này” để viết tiếp." })];
+  const view = el("button", { type: "button", textContent: "Đọc bản nháp" });
+  view.onclick = () => {
+    const box = el("div", { className: "text" }, el("h3", { textContent: "Bản nháp chương " + held.number + ": " + held.title }));
+    held.body.split(/\n{2,}/).forEach((para) => box.append(el("p", { textContent: para })));
+    $("reader").replaceChildren(box);
+  };
+  const decide = (action, label) => {
+    const b = el("button", { type: "button", textContent: label });
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const wish = action === "rewrite" ? (window.prompt("Lần này bạn muốn khác điều gì? (để trống cũng được)") || "") : "";
+        await api("/projects/" + projectId + "/runs/held", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, note: wish.slice(0, 1000) }) });
+        say("Đã ghi quyết định.", "ok"); refresh();
+      } catch (err) { say(err.message, "warn"); b.disabled = false; }
+    };
+    return b;
+  };
+  const remembered = [...held.facts, ...held.threads_opened.map((t) => "Tuyến truyện mới: " + t)];
+  const first = held.can_accept ? decide("accept", "Nhận chương này") : decide("recheck", "Kiểm duyệt lại");
+  const notes = !held.can_accept
+    ? [el("div", { className: "muted", textContent: "Chương chưa được kiểm duyệt nên chưa thể nhận." })]
+    : remembered.length
+      ? [el("div", { className: "muted", textContent: "Nếu nhận, truyện sẽ ghi nhớ:" }), ...remembered.map((t) => el("div", { className: "dec", textContent: t }))]
+      : [];
+  return [
+    el("div", { className: "warn", textContent: "Chương " + held.number + " chưa qua kiểm tra, đang chờ bạn quyết định:" }),
+    ...held.issues.map((i) => el("div", { className: "dec" + (i.blocking ? " warn" : ""), textContent: i.code + ": " + i.detail })),
+    ...notes,
+    el("div", { style: "display:flex; gap:6px; flex-wrap:wrap" }, view, first, decide("rewrite", "Viết lại chương")),
+  ];
 }
 
 // Rights: a story leaves this machine only under a grant that names the configured provider.
@@ -176,7 +246,7 @@ function grantedView(projectId, active) {
   const views = active.map((g) => el("p", {},
     el("span", { className: "ok", textContent: "Đã cho phép gửi tới " + provider.host + ". " }),
     el("span", { textContent: (BASIS_VI[g.basis] || g.basis) + (g.expires_at ? ", đến ngày " + new Date(g.expires_at).toLocaleDateString("vi-VN") : ", đến khi thu hồi") + ". " }),
-    el("span", { className: "muted", textContent: "“" + g.attestation_text + "”" })));
+    el("span", { className: "muted", textContent: "“" + g.attestation_text + "”" + (g.evidence_ref ? " · bằng chứng: " + g.evidence_ref : "") })));
   const button = el("button", { type: "button", textContent: "Thu hồi quyền" });
   button.onclick = async () => {
     try {
@@ -202,8 +272,10 @@ function grantForm(p) {
     el("option", { value: "", textContent: "— Bạn được phép theo cách nào? —" }),
     ...["LICENSE", "WRITTEN_PERMISSION", "PUBLIC_DOMAIN", "RESEARCH_EXCEPTION"].map((v) => el("option", { value: v, textContent: BASIS_VI[v] })));
   const proof = el("textarea", { name: "attestation", rows: 3, required: true, minLength: 10, maxLength: 2000, placeholder: "Ai cho phép, bằng cách nào, ngày nào" });
+  const evidence = el("input", { name: "evidence", maxLength: 1000, ariaLabel: "Nơi lưu bằng chứng", placeholder: "Bằng chứng lưu ở đâu (tệp, thư, đường dẫn)" });
+  basis.onchange = () => { evidence.required = basis.value === "LICENSE" || basis.value === "WRITTEN_PERMISSION"; };
   const submit = el("button", { type: "submit", className: "primary", textContent: "Cho phép gửi tới " + provider.host });
-  const form = el("form", {}, ...(continuation ? [basis, proof] : []), checkRow, expires, submit);
+  const form = el("form", {}, ...(continuation ? [basis, proof, evidence] : []), checkRow, expires, submit);
   form.onsubmit = async (e) => {
     e.preventDefault();
     const body = {
@@ -212,6 +284,7 @@ function grantForm(p) {
       attestation: continuation ? proof.value.trim() : "Tôi là tác giả của truyện này và cho phép gửi nội dung của nó tới " + provider.host + ".",
     };
     if (expires.value) body.expires_days = Number(expires.value);
+    if (continuation && evidence.value.trim()) body.evidence_ref = evidence.value.trim();
     submit.disabled = true;
     try {
       await api("/projects/" + p.id + "/rights", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -230,9 +303,127 @@ async function readChapter(n) {
     box.append(el("h2", { textContent: "Cờ tự động" }));
     c.issues.forEach((i) => box.append(el("div", { className: "dec " + (i.blocking ? "warn" : ""), textContent: i.code + ": " + i.detail })));
   }
+  const edit = el("button", { type: "button", textContent: "Sửa chương" });
+  edit.onclick = () => editChapter(pid, c);
+  const actions = [edit];
+  if (c.canon_excluded) {
+    box.append(el("div", { className: "muted", textContent: "Các sự kiện của chương này chưa được dùng cho những chương sau." }));
+    const ack = el("button", { type: "button", textContent: "Công nhận chương này" });
+    ack.onclick = async () => {
+      ack.disabled = true;
+      try {
+        await api("/projects/" + pid + "/chapters/" + c.number + "/acknowledge", { method: "POST" });
+        say("Đã công nhận.", "ok"); readChapter(c.number);
+      } catch (err) { say(err.message, "warn"); ack.disabled = false; }
+    };
+    actions.push(ack);
+  }
+  box.append(el("div", { style: "margin-top:16px; display:flex; gap:6px" }, ...actions));
   $("reader").replaceChildren(box);
   window.scrollTo(0, 0);
   refresh();
+}
+
+// Fix wording in a written chapter. The earlier text is kept; facts of the story do not change.
+function editChapter(projectId, c) {
+  const title = el("input", { value: c.title, maxLength: 300, ariaLabel: "Tên chương", style: "width:100%" });
+  const body = el("textarea", { value: c.body, rows: 28, ariaLabel: "Nội dung chương", style: "width:100%; resize:vertical" });
+  const reason = el("input", { maxLength: 300, ariaLabel: "Lý do sửa", placeholder: "Lý do sửa (không bắt buộc)", style: "width:100%" });
+  const save = el("button", { type: "button", className: "primary", textContent: "Lưu" });
+  const cancel = el("button", { type: "button", textContent: "Thôi" });
+  cancel.onclick = () => readChapter(c.number);
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api("/projects/" + projectId + "/chapters/" + c.number, { method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: title.value.trim() || c.title, body: body.value, reason: reason.value.trim() }) });
+      say("Đã lưu. Bản cũ vẫn được giữ.", "ok"); readChapter(c.number);
+    } catch (err) { say(err.message, "warn"); save.disabled = false; }
+  };
+  $("reader").replaceChildren(el("div", { className: "text" },
+    el("h3", { textContent: "Sửa chương " + c.number }),
+    el("p", { className: "muted", textContent: "Chỉ nên sửa câu chữ: các sự kiện hệ thống đã ghi nhớ từ chương này không đổi theo." }),
+    title, body, reason, el("div", { style: "display:flex; gap:6px; margin-top:8px" }, save, cancel)));
+}
+
+// Two texts, no labels, in an order the owner cannot know. Pick the better one.
+async function showStudy(projectId) {
+  try {
+    const [pair, report, quality] = await Promise.all([
+      api("/projects/" + projectId + "/study/next"),
+      api("/projects/" + projectId + "/study/report"),
+      api("/projects/" + projectId + "/quality"),
+    ]);
+    if (projectId !== pid) return;
+    const pct = (x) => (x === null || x === undefined ? "—" : Math.round(x * 100) + "%");
+    const box = el("div", { className: "text" }, el("h3", { textContent: "Chấm so sánh mù" }));
+    if (pair) {
+      const pick = (choice) => async () => {
+        try {
+          await api("/projects/" + projectId + "/study/pairs/" + pair.id + "/rating", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice }) });
+          showStudy(projectId);
+        } catch (err) { say(err.message, "warn"); }
+      };
+      const choose = (label, choice) => { const b = el("button", { type: "button", textContent: label }); b.onclick = pick(choice); return b; };
+      box.append(el("h2", { textContent: "Bản 1" }), el("div", { className: "dec", textContent: pair.first, style: "white-space:pre-wrap" }),
+        el("h2", { textContent: "Bản 2" }), el("div", { className: "dec", textContent: pair.second, style: "white-space:pre-wrap" }),
+        choose("Bản 1 hay hơn", "FIRST"), choose("Bản 2 hay hơn", "SECOND"), choose("Ngang nhau", "TIE"));
+    } else {
+      box.append(el("p", { className: "muted", textContent: "Không còn cặp nào chờ chấm." }));
+    }
+    box.append(el("h2", { textContent: "Kết quả đã chấm: " + report.rated + " (còn chờ " + report.waiting + ")" }));
+    report.rows.forEach((r) => box.append(el("div", { className: "dec", textContent: r.arm + " so với " + r.against + ": thắng " + r.wins + ", thua " + r.losses + ", hoà " + r.ties + " · tỉ lệ thắng " + pct(r.win_rate) + " (khoảng " + pct(r.low) + "–" + pct(r.high) + ")" })));
+    box.append(el("p", { className: "muted", textContent: report.note }),
+      el("h2", { textContent: "Số liệu từ sổ chi phí" }),
+      el("div", { className: "dec", textContent: "Chương đã viết " + quality.chapters_written + " · bản nháp bị chặn " + quality.drafts_with_blocker + "/" + quality.drafts + " (" + pct(quality.first_pass_blocker_rate) + ") · điều bị bỏ vì không có câu trích " + quality.unsupported_claims_dropped }),
+      el("div", { className: "dec", textContent: "Chi phí mỗi chương $" + (quality.cost_per_chapter_usd ?? "—") + " · thời gian p95 " + (quality.latency_p95_ms ?? "—") + " ms · tỉ lệ thử lại " + pct(quality.retry_rate) }));
+    openChapter = null;
+    $("reader").replaceChildren(box);
+  } catch (err) { say(err.message, "warn"); }
+}
+
+function dropButton(projectId, factId) {
+  const b = el("button", { type: "button", textContent: "Gỡ (ghi sai)" });
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      showProfiles(projectId, await api("/projects/" + projectId + "/assertions/" + factId + "/retract", { method: "POST" }));
+      say("Đã gỡ.", "ok");
+    } catch (err) { say(err.message, "warn"); b.disabled = false; }
+  };
+  return b;
+}
+
+// What the chapters establish about people and places, each line with the words that say it.
+const TYPE_VI = { CHARACTER: "Nhân vật", LOCATION: "Địa danh", FACTION: "Thế lực", ARTIFACT: "Vật phẩm", CONCEPT: "Khái niệm", RULE: "Quy tắc" };
+async function showProfiles(projectId, given) {
+  try {
+    const list = given || await api("/projects/" + projectId + "/entities");
+    if (projectId !== pid) return;
+    const box = el("div", { className: "text" }, el("h3", { textContent: "Hồ sơ nhân vật và địa danh" }));
+    if (!list.length) box.append(el("p", { className: "muted", textContent: "Chưa có gì. Hồ sơ được ghi dần theo từng chương." }));
+    list.forEach((e) => {
+      box.append(el("h2", { textContent: e.name + " · " + (TYPE_VI[e.type] || e.type) + (e.aliases.length ? " · còn gọi: " + e.aliases.join(", ") : "") }));
+      e.facts.forEach((f) => box.append(el("div", { className: "dec" },
+        el("span", { textContent: f.predicate + ": " + f.value + " (ch." + f.chapter_number + ") " }),
+        el("span", { className: "muted", textContent: "“" + f.quote + "” " }),
+        dropButton(projectId, f.id))));
+      const others = list.filter((o) => o.id !== e.id);
+      if (!others.length) return;
+      const pick = el("select", { ariaLabel: "Gộp " + e.name + " vào" }, el("option", { value: "", textContent: "— Trùng với mục khác? Gộp vào… —" }),
+        ...others.map((o) => el("option", { value: o.id, textContent: o.name })));
+      pick.onchange = async () => {
+        if (!pick.value) return;
+        try {
+          showProfiles(projectId, await api("/projects/" + projectId + "/entities/" + e.id + "/merge", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ into_id: pick.value }) }));
+          say("Đã gộp.", "ok");
+        } catch (err) { say(err.message, "warn"); }
+      };
+      box.append(pick);
+    });
+    openChapter = null;
+    $("reader").replaceChildren(box);
+  } catch (err) { say(err.message, "warn"); }
 }
 
 $("proj").onchange = (e) => { pid = e.target.value; openChapter = null; rightsKey = null; $("rights").hidden = true; $("reader").replaceChildren(el("p", { className: "muted", textContent: "Chọn một chương để đọc." })); refresh(); };
@@ -243,6 +434,7 @@ $("create").onsubmit = async (e) => {
   const f = new FormData(e.target);
   const brief = {};
   ["idea", "protagonist", "tone", "wants", "avoids"].forEach((k) => { const v = (f.get(k) || "").trim(); if (v) brief[k] = v; });
+  if (f.get("choose_direction")) brief.choose_direction = true;
   try {
     const p = await api("/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: f.get("title"), brief }) });
     e.target.reset(); $("create").hidden = true; say("Đã tạo truyện.", "ok");

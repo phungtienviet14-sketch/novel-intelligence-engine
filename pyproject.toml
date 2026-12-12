@@ -12,7 +12,6 @@ dependencies = [
     "alembic>=1.14",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
-    "redis>=5.2",
     "httpx>=0.27",
     "pgvector>=0.3.6",
     "pyyaml>=6.0.2",
@@ -36,7 +35,7 @@ pythonpath = ["packages", "apps/api/src", "workers/src"]
 testpaths = ["tests"]
 addopts = "-ra"
 markers = [
-    "integration: needs PostgreSQL and Redis (docker compose up -d postgres redis)",
+    "integration: needs PostgreSQL (docker compose up -d postgres)",
 ]
 
 [tool.ruff]

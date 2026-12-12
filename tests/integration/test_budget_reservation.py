@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import threading
-import time
 
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
 
-from nie_core.db.models import BudgetReservation, WritingProject
+from nie_core.db.models import ModelInvocation, WritingProject
 from nie_core.llm.budget import BudgetedLlm
 from nie_core.llm.mock import MockLlm
 from nie_core.llm.types import BudgetExceeded
 
 MSG = [{"role": "user", "content": "x" * 200}]
+_HELD = select(func.count()).where(ModelInvocation.status == "RESERVED")
 
 
 def test_parallel_calls_cannot_exceed_the_cap(engine, api_settings):
@@ -24,9 +24,10 @@ def test_parallel_calls_cannot_exceed_the_cap(engine, api_settings):
         pid = p.id
     slow = MockLlm()
     real = slow.complete
+    refused = threading.Event()
 
     def slow_complete(**kw):
-        time.sleep(0.3)  # both threads are inside the call while the other reserves
+        refused.wait(timeout=30)  # the hold stays open until the other call has been judged
         return real(**kw)
 
     slow.complete = slow_complete  # type: ignore[method-assign]
@@ -43,6 +44,7 @@ def test_parallel_calls_cannot_exceed_the_cap(engine, api_settings):
             outcomes.append("ok")
         except BudgetExceeded:
             outcomes.append("denied")
+            refused.set()
 
     threads = [threading.Thread(target=go) for _ in range(2)]
     for t in threads:
@@ -51,7 +53,7 @@ def test_parallel_calls_cannot_exceed_the_cap(engine, api_settings):
         t.join()
     assert sorted(outcomes) == ["denied", "ok"]
     with sf() as s:  # the hold of the finished call is gone
-        assert s.scalar(select(func.count()).select_from(BudgetReservation)) == 0
+        assert s.scalar(_HELD) == 0
 
 
 def test_failed_call_releases_its_hold(engine, api_settings):
@@ -66,4 +68,4 @@ def test_failed_call_releases_its_hold(engine, api_settings):
     with pytest.raises(RuntimeError):
         llm.complete(role="writer", messages=MSG, max_tokens=100)
     with sf() as s:
-        assert s.scalar(select(func.count()).select_from(BudgetReservation)) == 0
+        assert s.scalar(_HELD) == 0

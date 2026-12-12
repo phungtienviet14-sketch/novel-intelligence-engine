@@ -1,4 +1,4 @@
-"""Shared fixtures. Integration tests need ``docker compose up -d postgres redis``."""
+"""Shared fixtures. Integration tests need ``docker compose up -d postgres``."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ def recreate_database(url: str) -> None:
             conn.execute(text(f'CREATE DATABASE "{name}"'))
     except OperationalError as exc:
         pytest.exit(
-            "PostgreSQL is not reachable. Start it with: docker compose up -d postgres redis "
+            "PostgreSQL is not reachable. Start it with: docker compose up -d postgres "
             f"({type(exc).__name__})",
             returncode=2,
         )
@@ -67,7 +67,17 @@ def scratch_url(suffix: str) -> str:
     explicit = os.environ.get("NIE_TEST_DATABASE_URL")
     # Creating databases and migrating them needs the owner, not the runtime role.
     base = make_url(explicit or Settings().owner_database_url)  # type: ignore[call-arg]
-    return base.set(database=f"nie_{suffix}_test").render_as_string(hide_password=False)
+    # Two checkouts testing at once need their own databases: NIE_TEST_DB_PREFIX=other.
+    prefix = os.environ.get("NIE_TEST_DB_PREFIX", "nie")
+    return base.set(database=f"{prefix}_{suffix}_test").render_as_string(hide_password=False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _scratch_data_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Model artifacts and imports of a test run stay out of the real data folder."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("NIE_DATA_ROOT", str(tmp_path_factory.mktemp("data")))
+        yield
 
 
 @pytest.fixture(scope="session")

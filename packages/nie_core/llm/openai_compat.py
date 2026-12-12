@@ -1,4 +1,4 @@
-"""Minimal OpenAI-compatible chat client (works with DeepSeek).
+"""Minimal OpenAI-compatible chat client (works with DeepSeek). One call, one request.
 
 Never logs or raises prompts, keys or response bodies.
 """
@@ -11,10 +11,11 @@ from urllib.parse import urlparse
 
 import httpx
 
-from nie_core.llm.types import LlmFatalError, LlmResult, LlmTransientError
-from nie_core.writing.text import clean_model_text
+from nie_core.llm.types import LlmFatalError, LlmResult, LlmTransientError, clean_model_text
 
-_TRANSIENT = {408, 409, 425, 429, 500, 502, 503, 504}
+_REFUSED = {408, 409, 425, 429}  # retryable, and turned away before the model ran
+# httpx raises these before a byte of the request is sent
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 _FATAL_HINT = {
     400: "yêu cầu không hợp lệ",
     401: "khóa API không hợp lệ",
@@ -43,9 +44,9 @@ class OpenAICompatClient:
         self.provider = urlparse(base_url).hostname or "unknown"
         self._key = api_key
         self._thinking = thinking
-        self._max_attempts = max(1, max_attempts)
+        self.max_attempts = max(1, max_attempts)
+        self.retry_sleep = sleep
         self._http = http or httpx.Client(timeout=timeout)
-        self._sleep = sleep
 
     def complete(
         self,
@@ -54,7 +55,6 @@ class OpenAICompatClient:
         messages: list[dict[str, str]],
         temperature: float,
         max_tokens: int,
-        before_attempt: Callable[[], None] | None = None,
     ) -> LlmResult:
         body: dict[str, object] = {
             "model": model,
@@ -66,37 +66,49 @@ class OpenAICompatClient:
             body["thinking"] = {"type": self._thinking}
         headers = {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
 
-        last = "không rõ"
-        for attempt in range(self._max_attempts):
-            response: httpx.Response | None = None
-            if before_attempt is not None:
-                before_attempt()  # raises when rights were revoked or budget changed
-            try:
-                response = self._http.post(self._url, json=body, headers=headers)
-            except httpx.HTTPError as exc:
-                last = type(exc).__name__
-            if response is not None:
-                code = response.status_code
-                if code == 200:
-                    try:
-                        data = response.json()
-                        text = clean_model_text(data["choices"][0]["message"]["content"] or "")
-                        usage = data.get("usage") or {}
-                        tokens_in = int(usage.get("prompt_tokens") or 0)
-                        tokens_out = int(usage.get("completion_tokens") or 0)
-                    except (ValueError, KeyError, IndexError, TypeError):
-                        last = "phản hồi sai định dạng"
-                    else:
-                        if not tokens_in:
-                            tokens_in = sum(len(m["content"]) for m in messages) // 3
-                        if not tokens_out:
-                            tokens_out = len(text) // 3
-                        return LlmResult(text, tokens_in, tokens_out, model)
-                elif code in _TRANSIENT:
-                    last = f"HTTP {code}"
-                else:
-                    hint = _FATAL_HINT.get(code, "lỗi từ nhà cung cấp")
-                    raise LlmFatalError(f"HTTP {code}: {hint}")
-            if attempt < self._max_attempts - 1:
-                self._sleep(min(2 ** (attempt + 1), 30))
-        raise LlmTransientError(f"Gọi API thất bại sau {self._max_attempts} lần ({last})")
+        try:
+            response = self._http.post(self._url, json=body, headers=headers)
+        except httpx.HTTPError as exc:
+            raise LlmTransientError(
+                type(exc).__name__, may_be_billed=not isinstance(exc, _NEVER_SENT)
+            ) from None
+        code = response.status_code
+        if code in _REFUSED:
+            raise LlmTransientError(f"HTTP {code}")
+        if code >= 500:
+            raise LlmTransientError(f"HTTP {code}", may_be_billed=True)
+        if code != 200:
+            hint = _FATAL_HINT.get(code, "lỗi từ nhà cung cấp")
+            raise LlmFatalError(f"HTTP {code}: {hint}")
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+            text = clean_model_text(choice["message"]["content"] or "")
+            finish = str(choice.get("finish_reason") or "stop")
+            usage = data.get("usage") or {}
+            tokens_in = int(usage.get("prompt_tokens") or 0)
+            tokens_out = int(usage.get("completion_tokens") or 0)
+            cached = int(usage.get("prompt_cache_hit_tokens") or 0)
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise LlmTransientError("phản hồi sai định dạng", may_be_billed=True) from None
+        estimated = not (tokens_in and tokens_out)
+        if not tokens_in:
+            tokens_in = sum(len(m["content"]) for m in messages) // 3
+        if not tokens_out:
+            tokens_out = len(text) // 3
+        return LlmResult(
+            text,
+            tokens_in,
+            tokens_out,
+            model,
+            finish,
+            estimated,
+            tokens_in_cached=cached,
+            model_returned=_optional(data.get("model")),
+            request_id=_optional(data.get("id")),
+            system_fingerprint=_optional(data.get("system_fingerprint")),
+        )
+
+
+def _optional(value: object) -> str | None:
+    return str(value) if value else None

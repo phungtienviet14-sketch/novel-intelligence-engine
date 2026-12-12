@@ -66,6 +66,8 @@ Làm trên cấu trúc hiện tại, chưa refactor module. Mỗi mục viết t
 | 1.9 | CLI `nie rights grant\|revoke\|status` (validate theo `specs/rights-grant.v1.schema.json`, ghi log) và màn/cờ **consent** khi tạo project (cả hai chế độ), hiển thị provider rồi ghi grant cho nội dung project (OD-03). Project original cũ cần grant `OWN_WORK`. Thu hồi: run bị chặn trước lệnh gọi kế tiếp và giữ trạng thái chờ, không bị huỷ (`BLOCKED_RIGHTS` từ P2) | D1 | CLI mới, `source/cli.py`, `services/projects.py`, `services/writing.py` | Grant sai schema bị từ chối; chưa consent → brief và draft không rời máy; continuation có brief của chủ dự án chạy được khi đủ grant sách và grant nội dung project |
 | 1.10 | Loại fact và thread của chương `accepted_with_flags` khỏi ngữ cảnh sinh (chưa đợi quarantine ở P3a) | D2 | `writing/store.py` | Project có chương gắn cờ: prompt kế tiếp không chứa fact/thread của chương đó |
 
+**Quyết định cho 1.10.** Chương gắn cờ không đóng góp gì vào canon dùng làm ngữ cảnh: không thêm fact, không mở thread, **và không đóng thread**. Thread do chương sạch mở rồi bị chương gắn cờ "đóng" **vẫn là thread đang mở**, và một chương sạch sau đó đóng được nó. Lý do: lệnh đóng cũng là một delta của chương không qua kiểm duyệt; thread mở thừa thì chương sạch sau còn đóng được, thread đóng nhầm thì mất luôn. Lọc khi đọc (`writing/store.py`), không xoá hay sửa dữ liệu, nên backfill P3a vẫn đủ nguyên liệu. Fact hay thread mà chương sạch sau nêu lại thì được tính, dù chương gắn cờ đã nêu trước. Tóm tắt và đoạn cuối chương gắn cờ vẫn vào ngữ cảnh vì truyện phải nối tiếp được. Kế hoạch chương đã lưu từ trước không được lập lại.
+
 **Exit:** toàn bộ test cũ và mới xanh (unit + integration trên DB scratch); chạy tay một run mock trên project dry-run; xác nhận không có request ra ngoài khi thiếu grant; chủ dự án ghi và thu hồi được grant bằng CLI mà không phải viết SQL.
 **Rollback:** backup trước khi nâng cấp; revert commit rồi `alembic downgrade` 0005. Bậc này **có** đụng bảng cũ (`writing_runs`, `writing_projects`, PK của `source_chapters`, unique của `source_revisions`): downgrade làm mất grant, ledger và `held_chapter_json`, và thất bại nếu đã có hai chương trùng `number`; khi đó restore dump. Hành vi auto-commit chương lỗi **không** được khôi phục bằng cờ cấu hình.
 
@@ -90,6 +92,12 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ### 5.1 P3a — Đường commit
 
+> Đã làm (2026-12-12), trên cấu trúc hiện tại: sửa chương giữ bản cũ (0013); nhánh `main` và sổ
+> `canon_commits` ghi ai duyệt (0014, có backfill); `drafts`, `findings`, `approvals` (0015), lỗi "chưa
+> kiểm duyệt" không dismiss được; `writing/store.py` là đường ghi canon duy nhất (đóng vai `CommitService`);
+> "công nhận" chương cũ. Khác thiết kế: giữ `writing_runs` (chưa có `workflow_runs`), draft nằm trong
+> JSONB chứ không phải artifact, chưa revalidate theo `head_seq`.
+
 1. `canon_commits` và phần còn lại của `canon_branches`, `drafts`, `findings`, `approvals`, `chapter_revisions`; `CommitService` là đường ghi canon duy nhất. Engine hiện có commit qua `CommitService`, fact giữ dạng `legacy.statement` và được đọc từ `assertions` (ngoại lệ tạm thời: tới P3b engine cũ còn ghi `legacy.statement` và thread không có quote evidence).
 2. Đường commit chọn theo trạng thái draft: `HUMAN_REVIEW` cần `approvals` gắn hash và ghi `approval_mode=HUMAN`; `REVIEWING` chỉ commit khi nhánh `AUTO_GATED` có phê duyệt đứng hợp lệ (`06-narrative-memory-and-canon.md`).
 3. Backfill: nhánh, commit, `canon_facts`, `canon_threads`; chương gắn cờ **không** tạo thêm hàng chương, finding gắn vào chương sẵn có và thao tác "acknowledge legacy chapter" (commit `CORRECTION` được phép trên nhánh `FROZEN`) nâng fact và mở nhánh; `held_chapter_json` → draft `HUMAN_REVIEW` + run `WAITING_FOR_INPUT`, đếm đủ số dòng trước khi bỏ `writing_runs`. Genre profile là `xianxia_vi`.
@@ -98,6 +106,11 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 **Rollback:** restore backup trước migration; bảng cũ chưa bị xoá.
 
 ### 5.2 P3b — Entity, assertion, evidence
+
+> Đã làm bản gọn (2026-12-12, migration 0016): trích riêng sau kiểm duyệt, chỉ giữ điều có câu trích
+> nguyên văn; `entities`, `entity_aliases`, `entity_merges`, `assertions`, `evidence_refs`; gộp hai mục do
+> chủ truyện quyết; bỏ chương thì rút lại điều chương đó nói. Chưa có `source_passages`, phân tích lại
+> nguồn, tách/sửa alias, `canon_conflicts`.
 
 1. `entities`, `entity_aliases`, `entity_merges`, `assertions`, `evidence_refs`, `canon_conflicts`, `source_passages`, `project_sources`; thao tác `CORRECTION` merge/split/alias và endpoint tương ứng.
 2. Extractor tách khỏi reviewer và chạy **trước** bước quyết định; một approval gắn cả hash draft lẫn hash delta. CanonDelta nằm trong artifact tới khi commit; quote phải khớp nguyên văn, quote không khớp thì bỏ assertion đó (finding `INFO`).
@@ -108,6 +121,10 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 
 ### 5.3 P3c — Tri thức nhân vật và context pack
 
+> Đã làm phần đầu (2026-12-12): hồ sơ mới nhất của những ai có tên trong dàn ý được đặt lên đầu ngữ
+> cảnh; điều nhân vật "biết" chỉ là một predicate. Chưa có `knowledge_states`, `events`, `threads` kèm
+> trích dẫn, context pack nhiều tầng thay cửa sổ 120 fact.
+
 1. `knowledge_states`, `events`, `threads`; mỗi mục (kể cả mở/đóng thread) có quote evidence.
 2. Context pack theo tầng, thay cửa sổ "120 fact mới nhất"; có một tầng cho `legacy.statement` đã `ACCEPTED` với phần token cố định; yêu cầu cứng về `life_status`/`location` chỉ áp cho entity đã có assertion loại đó.
 
@@ -115,6 +132,12 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 **Rollback:** image của P3b; context pack là dữ liệu dẫn xuất, không cần migrate ngược.
 
 ## 6. P4 — Hai chế độ viết
+
+> Đã làm phần cốt lõi (2026-12-12, migration 0017): `planning_artifacts` lưu các hướng đi đã đề xuất và hướng đã chọn;
+> chủ truyện bật "chọn hướng" khi tạo truyện hoặc bấm "Xin hướng đi mới", truyện dừng trước chương kế, hiện 2–4 hướng,
+> hướng đã chọn (kèm ý riêng) được ghi vào bible và các chương chưa viết được lập lại; yêu cầu khi viết lại một chương;
+> gỡ một điều ghi sai khỏi hồ sơ. Chưa làm: tách các pass phân tích nguồn, boundary snapshot, `project_sources` /
+> `passage_alignments`, xem diff trong giao diện, concept/plot/style artifacts.
 
 1. Original: intake → concept alternatives → story bible → plot architecture → scene plan → draft (`05-two-writing-modes.md`).
 2. Continuation: rights → ingestion/edition → phân tích nhiều pass → boundary snapshot → 2–4 hướng đi → bạn chọn → branch.
@@ -125,6 +148,13 @@ Chia ba bước dọc; **sau mỗi bước vẫn viết được chương** (tes
 **Rollback:** image cũ trong khi chưa chạy `0010`. `0010` (cuối P4) không có downgrade: chỉ chạy sau restore drill thành công và sau khi đã xuất `legacy_export`.
 
 ## 7. P5 — Chất lượng và baseline
+
+> Đã làm bản gọn (2026-12-12, migration 0018, đánh số khác dự kiến): `evaluation_pairs`/`evaluation_ratings` cho so sánh
+> mù một người chấm (vị trí xếp ngẫu nhiên, nhãn nhóm không bao giờ gửi tới trình duyệt khi chấm); báo cáo tỉ lệ thắng với
+> khoảng rộng hơn của Wilson và bootstrap theo cụm (`nie_core/evaluation/stats.py`); số liệu đọc từ sổ chi phí và
+> findings (tỉ lệ bản nháp bị chặn, chi phí mỗi chương, p95 độ trễ, tỉ lệ thử lại, điều bị bỏ vì thiếu trích dẫn).
+> Chưa làm: bộ benchmark DEV/VALIDATION/HOLDOUT (cần văn bản có quyền do bạn chọn), validator V-CAN-*, AI judge hai
+> chiều đã hiệu chỉnh, database `nie_eval`, case continuity cài lỗi.
 
 Bộ benchmark (DEV 30 / VALIDATION 40 / HOLDOUT 30 + 12 case continuity cài lỗi, chỉ dùng văn bản có quyền), validator tất định, AI judge mù hai chiều, công cụ human study, hiệu chỉnh judge với nhãn của bạn (`11-evaluation-and-human-benchmark.md`). Migration `0011` tạo `evaluation_runs`/`evaluation_outputs` để điểm baseline và cặp cho người đọc có chỗ gắn mà chưa cần `experiment_trials`. Holdout chạy trong database `nie_eval`; mỗi phiên bản dataset có một project synthetic với `rights_grants` thật (`BENCHMARK_USE`, `EXTERNAL_PROCESSING`) nên đi qua cùng cổng egress; run kind `EVALUATION`.
 

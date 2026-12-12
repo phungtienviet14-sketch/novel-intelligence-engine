@@ -610,13 +610,11 @@ class WritingEngine:
         with self.sf() as session:
             canon = store.canon_snapshot(session, self.project_id, number)
             drafts = store.scene_drafts(session, self.project_id, number)
-            # The people this chapter's plan names come first, before the recent facts.
-            notes = store.character_notes(
-                session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
-            )
-            old_facts = store.pinned_facts(
-                session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
-            )
+            # The people this chapter's plan names come first, then their older facts, then the recent ones.
+            mentioned = json.dumps(plan, ensure_ascii=False)
+            known = store.profiles(session, self.project_id, number)
+            notes = store.character_notes(session, self.project_id, number, mentioned, known=known)
+            old_facts = store.pinned_facts(session, self.project_id, number, mentioned, known=known)
             canon = replace(canon, facts=[*notes, *old_facts, *canon.facts])
 
         scenes: list[str] = []

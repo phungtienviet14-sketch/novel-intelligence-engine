@@ -98,3 +98,68 @@ def test_old_facts_about_whoever_the_plan_names_are_pinned_past_the_recent_windo
         assert store.pinned_facts(s, pid, 20, "Lan", window=5, limit=0) == []
         # facts inside the window are not repeated
         assert store.pinned_facts(s, pid, 20, "Lan", window=500) == []
+
+
+def test_a_one_syllable_name_matches_whole_words_only(engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("An", "bến cá", "a"))
+    with make_session_factory(engine)() as s:
+        s.add_all(
+            [
+                CanonFact(project_id=pid, source_chapter=1, fact="An sợ nước"),
+                CanonFact(project_id=pid, source_chapter=1, fact="Chợ ban đêm lan tỏa mùi cá"),
+                *[
+                    CanonFact(project_id=pid, source_chapter=n, fact=f"Chuyện vặt số {n}")
+                    for n in range(2, 8)
+                ],
+            ]
+        )
+        s.commit()
+        # "bàn", "lan tỏa", "ban" contain the letters of "an" but are other words
+        assert store.pinned_facts(s, pid, 20, "ban đêm lan tỏa", window=3) == []
+        assert store.pinned_facts(s, pid, 20, "An ra bến", window=3) == ["(cũ, ch.1) An sợ nước"]
+        assert store.character_notes(s, pid, 20, "ban đêm") == []
+        assert store.character_notes(s, pid, 20, "An ra bến") == ["Hồ sơ An: ở: bến cá (ch.1)"]
+
+
+def test_pinned_facts_skip_flagged_chapters_and_stop_at_the_limit(engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "a"))
+    commit(engine, pid, 2, knowledge("Hùng", "núi", "b"), flags={"accepted_with_flags": True})
+    with make_session_factory(engine)() as s:
+        s.add_all(
+            [
+                CanonFact(project_id=pid, source_chapter=2, fact="Lan bị thương (chương gắn cờ)"),
+                *[
+                    CanonFact(project_id=pid, source_chapter=1, fact=f"Lan nhớ chuyện {n}")
+                    for n in range(10)
+                ],
+                *[
+                    CanonFact(project_id=pid, source_chapter=n, fact=f"Chuyện vặt số {n}")
+                    for n in range(3, 8)
+                ],
+            ]
+        )
+        s.commit()
+        got = store.pinned_facts(s, pid, 20, "Lan", window=5, limit=4)
+        assert len(got) == 4 and all("gắn cờ" not in line for line in got)
+        assert all(line.startswith("(cũ, ch.1) Lan nhớ chuyện") for line in got)
+
+
+def test_the_window_and_the_pins_never_overlap_or_leave_a_gap(engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "a"))
+    with make_session_factory(engine)() as s:
+        # one chapter, many facts: they all share one created_at
+        s.add_all(
+            [
+                CanonFact(project_id=pid, source_chapter=1, fact=f"Lan có điều {n}")
+                for n in range(30)
+            ]
+        )
+        s.commit()
+        recent = store.canon_snapshot(s, pid, 5, max_facts=10).facts
+        pinned = store.pinned_facts(s, pid, 5, "Lan", window=10, limit=100)
+    stripped = [line.split(") ", 1)[1] for line in pinned]
+    assert len(recent) == 10 and len(stripped) == 20
+    assert not set(recent) & set(stripped)

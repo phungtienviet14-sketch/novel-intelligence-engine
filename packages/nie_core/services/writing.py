@@ -6,7 +6,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -228,7 +228,11 @@ def start_run(
         .where(
             WritingRun.project_id == project_id,
             WritingRun.status == RunStatus.WAITING_FOR_INPUT.value,
-            WritingRun.held_chapter_json.is_(None),
+            # SQL NULL, or a JSON null that older versions stored when they cleared it.
+            or_(
+                WritingRun.held_chapter_json.is_(None),
+                func.jsonb_typeof(WritingRun.held_chapter_json) == "null",
+            ),
         )
         .with_for_update()
     )
@@ -261,10 +265,11 @@ def cancel_run(
     cancelled right away, otherwise the project would stay locked with no way to start again.
     """
     project = get_project(session, project_id)
+    # Locked, so a worker's claim that is committing now is seen instead of overwritten.
     run = session.scalar(
-        select(WritingRun).where(
-            WritingRun.project_id == project_id, WritingRun.status.in_(_ACTIVE)
-        )
+        select(WritingRun)
+        .where(WritingRun.project_id == project_id, WritingRun.status.in_(_ACTIVE))
+        .with_for_update()
     )
     if run is None:
         raise NotFoundError("Không có lượt chạy nào đang hoạt động.")
@@ -519,12 +524,7 @@ def resolve_held(session: Session, project_id: uuid.UUID, action: str, note: str
     the run is queued to continue.
     """
     get_project(session, project_id)
-    run = session.scalar(
-        select(WritingRun).where(
-            WritingRun.project_id == project_id,
-            WritingRun.status == RunStatus.WAITING_FOR_INPUT.value,
-        )
-    )
+    run = _waiting_run(session, project_id)  # locked: a second decision waits and then finds none
     if run is None or "title" not in (run.held_chapter_json or {}):
         raise NotFoundError("Không có chương nào đang chờ quyết định.")
     assert run.held_chapter_json is not None

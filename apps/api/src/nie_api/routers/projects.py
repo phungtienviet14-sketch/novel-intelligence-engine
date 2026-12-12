@@ -7,14 +7,16 @@ import uuid
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from nie_api.dependencies import get_session
+from nie_api.dependencies import get_session, require_json, require_same_origin_for_writes
 from nie_core.schemas.projects import ProjectCreate, ProjectList, ProjectRead, ProjectUpdate
 from nie_core.services import projects as service
 
-router = APIRouter(prefix="/projects", tags=["projects"])
+router = APIRouter(
+    prefix="/projects", tags=["projects"], dependencies=[Depends(require_same_origin_for_writes)]
+)
 
 
-@router.post("", response_model=ProjectRead, status_code=201)
+@router.post("", response_model=ProjectRead, status_code=201, dependencies=[Depends(require_json)])
 def create_project(body: ProjectCreate, session: Session = Depends(get_session)) -> ProjectRead:
     return ProjectRead.model_validate(service.create_project(session, body))
 
@@ -42,7 +44,7 @@ def get_project(project_id: uuid.UUID, session: Session = Depends(get_session)) 
     return ProjectRead.model_validate(service.get_project(session, project_id))
 
 
-@router.patch("/{project_id}", response_model=ProjectRead)
+@router.patch("/{project_id}", response_model=ProjectRead, dependencies=[Depends(require_json)])
 def update_project(
     project_id: uuid.UUID, body: ProjectUpdate, session: Session = Depends(get_session)
 ) -> ProjectRead:

@@ -12,7 +12,7 @@ from nie_api.dependencies import (
     get_session,
     get_settings_dep,
     require_json,
-    require_same_origin,
+    require_same_origin_for_writes,
 )
 from nie_core.config import Settings
 from nie_core.schemas.writing import (
@@ -43,10 +43,19 @@ from nie_core.schemas.writing import (
 from nie_core.services import rights as rights_service
 from nie_core.services import writing as service
 
-router = APIRouter(prefix="/writing", tags=["writing"])
+# The API has no login: every write refuses what a page on another origin could make the owner's
+# browser send. The check sits on the router so that a new route cannot miss it.
+router = APIRouter(
+    prefix="/writing", tags=["writing"], dependencies=[Depends(require_same_origin_for_writes)]
+)
 
 
-@router.post("/projects", response_model=ProjectOut, status_code=201)
+@router.post(
+    "/projects",
+    response_model=ProjectOut,
+    status_code=201,
+    dependencies=[Depends(require_json)],
+)
 def create_project(
     body: WritingProjectCreate,
     session: Session = Depends(get_session),
@@ -71,7 +80,12 @@ def get_project(
     return service.project_overview(session, project_id, settings.llm_budget_usd)
 
 
-@router.post("/projects/{project_id}/runs", response_model=RunOut, status_code=201)
+@router.post(
+    "/projects/{project_id}/runs",
+    response_model=RunOut,
+    status_code=201,
+    dependencies=[Depends(require_json)],
+)
 def start_run(
     project_id: uuid.UUID,
     body: RunCreate,
@@ -91,7 +105,11 @@ def cancel_run(
     return service.cancel_run(session, project_id, stale_seconds=settings.run_stale_seconds)
 
 
-@router.post("/projects/{project_id}/runs/held", response_model=RunOut)
+@router.post(
+    "/projects/{project_id}/runs/held",
+    response_model=RunOut,
+    dependencies=[Depends(require_json)],
+)
 def resolve_held(
     project_id: uuid.UUID, body: HeldDecision, session: Session = Depends(get_session)
 ) -> RunOut:
@@ -150,7 +168,7 @@ def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) ->
 @router.put(
     "/projects/{project_id}/chapters/{number}",
     response_model=ChapterOut,
-    dependencies=[Depends(require_same_origin), Depends(require_json)],
+    dependencies=[Depends(require_json)],
 )
 def correct_chapter(
     project_id: uuid.UUID,
@@ -189,7 +207,6 @@ def get_canon_commits(
 @router.post(
     "/projects/{project_id}/directions",
     status_code=204,
-    dependencies=[Depends(require_same_origin)],
 )
 def request_directions(project_id: uuid.UUID, session: Session = Depends(get_session)) -> None:
     service.request_directions(session, project_id)
@@ -198,7 +215,7 @@ def request_directions(project_id: uuid.UUID, session: Session = Depends(get_ses
 @router.post(
     "/projects/{project_id}/runs/direction",
     response_model=RunOut,
-    dependencies=[Depends(require_same_origin), Depends(require_json)],
+    dependencies=[Depends(require_json)],
 )
 def choose_direction(
     project_id: uuid.UUID, body: DirectionChoice, session: Session = Depends(get_session)
@@ -209,7 +226,6 @@ def choose_direction(
 @router.post(
     "/projects/{project_id}/assertions/{assertion_id}/retract",
     response_model=list[ProfileOut],
-    dependencies=[Depends(require_same_origin)],
 )
 def retract_fact(
     project_id: uuid.UUID, assertion_id: uuid.UUID, session: Session = Depends(get_session)
@@ -227,7 +243,7 @@ def list_profiles(
 @router.post(
     "/projects/{project_id}/entities/{entity_id}/merge",
     response_model=list[ProfileOut],
-    dependencies=[Depends(require_same_origin), Depends(require_json)],
+    dependencies=[Depends(require_json)],
 )
 def merge_profiles(
     project_id: uuid.UUID,
@@ -246,7 +262,6 @@ def list_drafts(project_id: uuid.UUID, session: Session = Depends(get_session)) 
 @router.post(
     "/projects/{project_id}/chapters/{number}/acknowledge",
     response_model=ChapterOut,
-    dependencies=[Depends(require_same_origin)],
 )
 def acknowledge_chapter(
     project_id: uuid.UUID,
@@ -285,7 +300,7 @@ def list_rights(
     "/projects/{project_id}/rights",
     response_model=RightsGrantOut,
     status_code=201,
-    dependencies=[Depends(require_same_origin), Depends(require_json)],
+    dependencies=[Depends(require_json)],
 )
 def grant_rights(
     project_id: uuid.UUID, body: RightsGrantCreate, session: Session = Depends(get_session)
@@ -306,7 +321,6 @@ def grant_rights(
 @router.delete(
     "/projects/{project_id}/rights",
     response_model=RightsRevokedOut,
-    dependencies=[Depends(require_same_origin)],
 )
 def revoke_rights(
     project_id: uuid.UUID, session: Session = Depends(get_session)

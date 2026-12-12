@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, Response
 from sqlalchemy.orm import Session
 
-from nie_api.dependencies import get_session, require_json, require_same_origin
+from nie_api.dependencies import get_session, require_json, require_same_origin_for_writes
 from nie_core.schemas.evaluation import (
     BlindPairOut,
     PairCreate,
@@ -17,13 +17,17 @@ from nie_core.schemas.evaluation import (
 )
 from nie_core.services import evaluation as service
 
-router = APIRouter(prefix="/writing/projects/{project_id}", tags=["evaluation"])
+router = APIRouter(
+    prefix="/writing/projects/{project_id}",
+    tags=["evaluation"],
+    dependencies=[Depends(require_same_origin_for_writes)],
+)
 
 
 @router.post(
     "/study/pairs",
     status_code=201,
-    dependencies=[Depends(require_same_origin), Depends(require_json)],
+    dependencies=[Depends(require_json)],
 )
 def create_pair(
     project_id: uuid.UUID, body: PairCreate, session: Session = Depends(get_session)
@@ -41,7 +45,7 @@ def next_pair(
 @router.post(
     "/study/pairs/{pair_id}/rating",
     status_code=204,
-    dependencies=[Depends(require_same_origin), Depends(require_json)],
+    dependencies=[Depends(require_json)],
 )
 def rate_pair(
     project_id: uuid.UUID,

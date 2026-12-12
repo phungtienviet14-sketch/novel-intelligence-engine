@@ -215,6 +215,23 @@ def test_extraction_cut_off_twice_still_blocks_the_chapter(engine, settings):
     assert "extract.schema_invalid" in {i["code"] for i in held.value.payload["flags"]["issues"]}
 
 
+def test_a_cut_off_judge_is_asked_for_a_shorter_answer_not_the_same_question(engine, settings):
+    seen = []
+
+    def responder(model, messages):
+        if task_of(messages) == "check":
+            seen.append("TỐI ĐA" in messages[-1]["content"])
+            if len(seen) == 1:
+                raise LlmTruncated("length", '{"contradictions": [{"mo_ta": "')
+        return default_responder(model, messages)
+
+    env = build(engine, settings, responder=responder)
+    result = env.engine.write_chapter(1)
+
+    assert seen[:2] == [False, True]  # the retry is the compact form, not a repeat
+    assert "judge_failed" not in {i["code"] for i in result.flags["issues"]}
+
+
 def test_judge_uses_a_different_model_than_the_writer(engine, settings):
     env = build(engine, settings)
     env.engine.write_chapter(1)

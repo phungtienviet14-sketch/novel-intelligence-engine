@@ -928,6 +928,42 @@ def character_notes(
     return lines[:limit]
 
 
+def pinned_facts(
+    session: Session,
+    project_id: uuid.UUID,
+    upto: int,
+    mentions: str,
+    *,
+    window: int = 120,
+    limit: int = 20,
+) -> list[str]:
+    """Older facts, past the recent window, that mention someone the plan names.
+
+    The recent window forgets by age; a person who has a profile and is named in this chapter's plan
+    keeps their old facts (a scar, a debt) in front of the model. Same filter as the window, oldest
+    first, and each line says it is old.
+    """
+    if limit <= 0:
+        return []
+    haystack = norm(mentions)
+    names = [
+        norm(n)
+        for profile in profiles(session, project_id, upto)
+        for n in (profile.name, *profile.aliases)
+        if norm(n) in haystack
+    ]
+    if not names:
+        return []
+    older = session.execute(
+        select(CanonFact.fact, CanonFact.source_chapter)
+        .where(*_clean_facts(project_id), CanonFact.source_chapter < upto)
+        .order_by(CanonFact.source_chapter.desc(), CanonFact.created_at.desc())
+        .offset(window)
+    ).all()
+    hits = [(fact, number) for fact, number in older if any(n in norm(fact) for n in names)]
+    return [f"(cũ, ch.{number}) {fact}" for fact, number in reversed(hits[:limit])]
+
+
 class MergeRefused(ValueError):
     """The two cannot be merged: unknown, the same one, or already one."""
 

@@ -605,7 +605,10 @@ class WritingEngine:
             notes = store.character_notes(
                 session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
             )
-            canon = replace(canon, facts=[*notes, *canon.facts])
+            old_facts = store.pinned_facts(
+                session, self.project_id, number, json.dumps(plan, ensure_ascii=False)
+            )
+            canon = replace(canon, facts=[*notes, *old_facts, *canon.facts])
 
         scenes: list[str] = []
         for idx in range(len(plan["scenes"])):

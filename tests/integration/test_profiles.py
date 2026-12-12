@@ -1,5 +1,6 @@
 import uuid
 
+from nie_core.db.models import CanonFact
 from nie_core.db.session import make_session_factory
 from nie_core.writing import store
 from tests.integration.test_writing_engine import make_project
@@ -73,3 +74,27 @@ def test_the_prompt_gets_the_latest_state_of_whoever_the_plan_names(engine):
         assert notes == ["Hồ sơ Lan: ở: kinh thành (ch.2)"]
         assert store.character_notes(s, pid, 2, "Lan") == ["Hồ sơ Lan: ở: làng Vân (ch.1)"]
         assert store.character_notes(s, pid, 4, "không ai cả") == []
+
+
+def test_old_facts_about_whoever_the_plan_names_are_pinned_past_the_recent_window(engine):
+    pid = make_project(engine)
+    commit(engine, pid, 1, knowledge("Lan", "làng Vân", "a"))
+    with make_session_factory(engine)() as s:
+        s.add_all(
+            [
+                CanonFact(project_id=pid, source_chapter=1, fact="Lan có vết sẹo ở vai"),
+                CanonFact(project_id=pid, source_chapter=1, fact="Hùng nợ tiền một lão chủ"),
+                *[
+                    CanonFact(project_id=pid, source_chapter=n, fact=f"Chuyện vặt số {n}")
+                    for n in range(2, 12)
+                ],
+            ]
+        )
+        s.commit()
+        # a window of 5 leaves the first two facts outside it
+        pinned = store.pinned_facts(s, pid, 20, "Lan gặp lại Hùng", window=5)
+        assert pinned == ["(cũ, ch.1) Lan có vết sẹo ở vai"]  # Hùng has no profile: not matched
+        assert store.pinned_facts(s, pid, 20, "không ai cả", window=5) == []
+        assert store.pinned_facts(s, pid, 20, "Lan", window=5, limit=0) == []
+        # facts inside the window are not repeated
+        assert store.pinned_facts(s, pid, 20, "Lan", window=500) == []

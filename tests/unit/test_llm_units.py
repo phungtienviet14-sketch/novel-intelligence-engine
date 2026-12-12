@@ -61,6 +61,19 @@ def test_unknown_model_requires_explicit_price():
     assert price_for("some-new-model", settings(llm_price_in=2, llm_price_out=3)) == (2, 3)
 
 
+def test_price_override_never_replaces_a_known_model_price():
+    s = settings(llm_price_in=0.30, llm_price_out=1.20)
+    assert price_for("deepseek-v4-pro", s) == (1.32, 3.96)
+    assert price_for("deepseek-flash", s) == (0.30, 1.20)
+    assert price_for("some-new-model", s) == (0.30, 1.20)
+
+
+@pytest.mark.parametrize("half", [{"llm_price_in": 1.0}, {"llm_price_out": 1.0}])
+def test_half_set_price_override_is_rejected(half):
+    with pytest.raises(ValueError, match="NIE_LLM_PRICE"):
+        settings(**half)
+
+
 def test_cost_formula():
     assert cost_usd(1_000_000, 1_000_000, (0.3, 1.2)) == pytest.approx(1.5)
 

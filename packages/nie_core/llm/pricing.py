@@ -3,7 +3,9 @@
 DeepSeek prices were checked against https://api-docs.deepseek.com/quick_start/pricing/ on
 2026-12-06. They are the peak-hour, cache-miss rates, which is a conservative upper bound:
 off-peak hours cost half and cache hits are far cheaper, and neither discount is assumed.
-Override with NIE_LLM_PRICE_IN / NIE_LLM_PRICE_OUT when the provider changes its prices.
+NIE_LLM_PRICE_IN / NIE_LLM_PRICE_OUT give the price of a model that is not in the table below;
+they never replace the price of a listed model (the judge costs about 4x the writer, so one
+override for every model would understate real spend). Edit the table when a price changes.
 """
 
 from __future__ import annotations
@@ -25,10 +27,10 @@ DRY_RUN_PREFIX = "dry-run:"
 def price_for(model: str, settings: Settings) -> tuple[float, float]:
     if model.startswith(DRY_RUN_PREFIX):
         return 0.0, 0.0
-    if settings.llm_price_in is not None and settings.llm_price_out is not None:
-        return settings.llm_price_in, settings.llm_price_out
     if model in DEFAULT_PRICES:
         return DEFAULT_PRICES[model]
+    if settings.llm_price_in is not None and settings.llm_price_out is not None:
+        return settings.llm_price_in, settings.llm_price_out
     if model.startswith("mock"):
         return 1.0, 1.0
     raise LlmFatalError(

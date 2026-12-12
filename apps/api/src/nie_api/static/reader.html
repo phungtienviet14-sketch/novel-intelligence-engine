@@ -413,11 +413,12 @@ async function showStudy(projectId) {
     } else {
       box.append(el("p", { className: "muted", textContent: "Không còn cặp nào chờ chấm." }));
     }
-    box.append(el("h2", { textContent: "Kết quả đã chấm: " + report.rated + " (còn chờ " + report.waiting + ")" }));
-    report.rows.forEach((r) => box.append(el("div", { className: "dec", textContent: r.arm + " so với " + r.against + ": thắng " + r.wins + ", thua " + r.losses + ", hoà " + r.ties + " · tỉ lệ thắng " + pct(r.win_rate) + " (khoảng " + pct(r.low) + "–" + pct(r.high) + ")" })));
+    box.append(el("h2", { textContent: "Đã chấm: " + report.rated + " · còn chờ " + report.waiting }));
+    // Results per arm stay hidden until every pair is rated, or they would unblind the next pairs.
+    if (report.waiting === 0) report.rows.forEach((r) => box.append(el("div", { className: "dec", textContent: r.arm + " so với " + r.against + ": thắng " + r.wins + ", thua " + r.losses + ", hoà " + r.ties + " · tỉ lệ thắng " + pct(r.win_rate) + " (khoảng " + pct(r.low) + "–" + pct(r.high) + ")" })));
     box.append(el("p", { className: "muted", textContent: report.note }),
       el("h2", { textContent: "Số liệu từ sổ chi phí" }),
-      el("div", { className: "dec", textContent: "Chương đã viết " + quality.chapters_written + " · bản nháp bị chặn " + quality.drafts_with_blocker + "/" + quality.drafts + " (" + pct(quality.first_pass_blocker_rate) + ") · điều bị bỏ vì không có câu trích " + quality.unsupported_claims_dropped }),
+      el("div", { className: "dec", textContent: "Chương đã viết " + quality.chapters_written + " · bản nháp đầu bị chặn " + quality.drafts_with_blocker + "/" + quality.drafts + " (" + pct(quality.first_pass_blocker_rate) + ") · điều bị bỏ vì không có câu trích " + quality.unsupported_claims_dropped }),
       el("div", { className: "dec", textContent: "Chi phí mỗi chương $" + (quality.cost_per_chapter_usd ?? "—") + " · thời gian p95 " + (quality.latency_p95_ms ?? "—") + " ms · tỉ lệ thử lại " + pct(quality.retry_rate) }));
     openChapter = null;
     $("reader").replaceChildren(box);

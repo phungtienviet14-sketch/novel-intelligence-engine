@@ -24,24 +24,35 @@ from nie_core.logging import redact
 from nie_core.source.study import SourceStudy
 from nie_core.writing import store
 from nie_core.writing.gates import GateConfig, Issue, hard_checks, metrics, words
+from nie_core.writing.genres import Genre, get_genre
 from nie_core.writing.jsonutil import extract_json
 from nie_core.writing.knowledge import verify_delta
+from nie_core.writing.outline import (
+    DEFAULT_TARGET_CHAPTERS,
+    normalize_outline,
+    position_for,
+)
 from nie_core.writing.prompts import (
+    CRITERIA,
     TEXT_CLOSE,
     TEXT_OPEN,
+    arc_summary_messages,
     bible_messages,
     brief_text,
     check_messages,
     directions_messages,
     edit_messages,
     extract_messages,
+    outline_messages,
     pair_messages,
+    patch_messages,
     pick_messages,
     plan_messages,
     premises_messages,
     revise_messages,
     scene_messages,
 )
+from nie_core.writing.state import Claim, check_states, ladder_from_bible, latest_states
 from nie_core.writing.text import ends_cleanly
 
 logger = logging.getLogger("nie_writing")
@@ -55,6 +66,12 @@ CHECK_MAX_TOKENS = 6000  # 2500 was cut off three times on a real 5000-word chap
 EXTRACT_MAX_TOKENS = 6000  # 3000 was cut off on a 5000-word chapter
 BIBLE_MAX_TOKENS = 10000  # the bible stopped at 6000 on a real run
 REVISE_MAX_TOKENS = 12000
+OUTLINE_MAX_TOKENS = 6000
+ARC_MAX_TOKENS = 1200
+SCENE_BREAK = "\n\n* * *\n\n"  # how the judge is shown scene boundaries
+# Judge scores that hold a chapter when low. "suc_hut" (appeal) is taste, never a hard stop;
+# "moc_cuoi" (ending hook) only when GateConfig.block_weak_hook is on.
+SOFT_CRITERIA = frozenset({"suc_hut"})
 
 
 class DirectionNeeded(Exception):  # noqa: N818
@@ -134,6 +151,56 @@ def _strip_delimiters(text: str) -> str:
     return text.replace(TEXT_OPEN, "").replace(TEXT_CLOSE, "").strip()
 
 
+def _scene_index(raw: Any, scenes: int) -> int | None:
+    try:
+        index = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return index if 1 <= index <= scenes else None
+
+
+def _scores(raw: Any) -> dict[str, int]:
+    """The judge's 1-10 scores for the known criteria; anything else is dropped."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key in CRITERIA:
+        try:
+            value = int(round(float(raw[key])))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if 1 <= value <= 10:
+            out[key] = value
+    return out
+
+
+def _threads_opened(raw: Any) -> tuple[list[str], dict[str, int]]:
+    """New threads as text, and the judge's estimate of how many chapters until each pays off.
+
+    Accepts the older answer shape too: a plain list of strings.
+    """
+    texts: list[str] = []
+    due: dict[str, int] = {}
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str):
+            text = item.strip()
+            after = None
+        elif isinstance(item, dict):
+            text = str(item.get("tuyen") or item.get("thread") or "").strip()
+            after = item.get("han")
+        else:
+            continue
+        if not text:
+            continue
+        texts.append(text)
+        try:
+            if after is not None and int(after) > 0:
+                due[text] = int(after)
+        except (TypeError, ValueError):
+            pass
+    return texts, due
+
+
 def resolve_closed_threads(raw: Any, open_threads: list[str]) -> list[str]:
     """Turn the judge's ``threads_closed`` into thread texts.
 
@@ -173,7 +240,10 @@ class WritingEngine:
         plan_batch: int = 5,
         read_workers: int = 2,
         lease: tuple[uuid.UUID, int] | None = None,
+        parallel_drafts: bool = False,
     ) -> None:
+        self.parallel_drafts = parallel_drafts
+        self._genre: Genre | None = None
         self.lease = lease
         self.read_workers = read_workers
         self.sf = session_factory
@@ -184,6 +254,16 @@ class WritingEngine:
         self.plan_batch = plan_batch
 
     # ------------------------------------------------------------------ helpers
+    @property
+    def genre(self) -> Genre:
+        if self._genre is None:
+            with self.sf() as session:
+                project = session.get(WritingProject, self.project_id)
+                self._genre = get_genre(project.genre if project is not None else None)
+            if self.gates.cliches is None:
+                self.gates = replace(self.gates, cliches=self._genre.all_cliches())
+        return self._genre
+
     def log(self, kind: str, detail: str, chapter: int | None = None) -> None:
         with self.sf() as session:
             # The decision log is served by the API: never store anything that looks like a key.
@@ -250,7 +330,7 @@ class WritingEngine:
                 return dict(project.chosen_premise_json), -1, "đã chọn từ lần thử trước"
         data = self._json(
             role="writer",
-            messages=premises_messages(brief),
+            messages=premises_messages(brief, self.genre),
             temperature=1.0,
             max_tokens=3000,
             purpose="premises",
@@ -289,7 +369,7 @@ class WritingEngine:
     def _bible_text(self, brief: str, premise: dict[str, Any], *, compact: bool) -> str:
         return self.llm.complete(
             role="writer",
-            messages=bible_messages(brief, premise, compact=compact),
+            messages=bible_messages(brief, premise, compact=compact, genre=self.genre),
             temperature=0.8,
             max_tokens=BIBLE_MAX_TOKENS,
             purpose="bible",
@@ -302,7 +382,7 @@ class WritingEngine:
                 raise LookupError("Không tìm thấy dự án viết truyện.")
             if project.bible_md:
                 return project.bible_md
-            brief = brief_text(project.brief_json or {})
+            brief = brief_text(project.brief_json or {}, get_genre(project.genre))
             continuation = project.source_revision_id is not None
         if continuation:
             return SourceStudy(
@@ -367,6 +447,86 @@ class WritingEngine:
         self.log("directions", f"Chờ chủ truyện chọn hướng trước chương {number}.", number)
         raise DirectionNeeded(number, options)
 
+    # ------------------------------------------------------------------ outline
+    def ensure_outline(self) -> dict[str, Any] | None:
+        """Volumes and arcs for the whole story, written once after the bible.
+
+        Not fatal: without an outline the plan is made from the bible alone, as before.
+        A continuation of an imported book has none (its shape comes from the book).
+        """
+        with self.sf() as session:
+            outline = store.load_outline(session, self.project_id)
+            if outline is not None:
+                return outline if outline.get("volumes") else None
+            project = session.get(WritingProject, self.project_id)
+            assert project is not None
+            if project.source_revision_id is not None or not project.bible_md:
+                return None
+            bible = project.bible_md
+            try:
+                target = int((project.brief_json or {}).get("target_chapters") or 0)
+            except (TypeError, ValueError):
+                target = 0
+        target = target if 10 <= target <= 5000 else DEFAULT_TARGET_CHAPTERS
+        try:
+            data = self._json(
+                role="writer",
+                messages=outline_messages(bible, target, self.genre),
+                temperature=0.7,
+                max_tokens=OUTLINE_MAX_TOKENS,
+                purpose="outline",
+            )
+            outline = normalize_outline(data, target)
+        except LlmFormatError:
+            outline = None
+        with self.sf() as session:
+            # An empty outline is kept too: a story that could not get one does not pay again.
+            store.save_outline(session, self.project_id, outline or {"volumes": []})
+            session.commit()
+        if outline is None:
+            self.log("outline_skipped", "Không lập được dàn ý tổng; lập kế hoạch theo bible.")
+        else:
+            arcs = sum(len(v["arcs"]) for v in outline["volumes"])
+            self.log(
+                "outline", f"Dàn ý {len(outline['volumes'])} tập, {arcs} arc, {target} chương."
+            )
+        return outline
+
+    # ------------------------------------------------------------- long memory
+    def ensure_memory(self, number: int) -> None:
+        """Arc and volume summaries for chapters that fell out of the summary window.
+
+        Each is a short judge call; a failed one is skipped (the window still covers the recent
+        chapters) and asked again before the next chapter.
+        """
+        for _ in range(2):  # arcs first; their volume the second time round
+            with self.sf() as session:
+                todo = store.memory_todo(session, self.project_id, number)
+            if not todo:
+                return
+            done: list[str] = []
+            for span in todo[:6]:
+                try:
+                    text = self._whole(
+                        role="judge",
+                        messages=arc_summary_messages(span.items, done),
+                        temperature=0.2,
+                        max_tokens=ARC_MAX_TOKENS,
+                        purpose="arc_summary",
+                    ).strip()
+                except LlmFormatError:
+                    text = ""
+                if not text:
+                    self.log(
+                        "memory_skipped", f"Chưa tóm tắt được chương {span.first}-{span.last}."
+                    )
+                    return
+                with self.sf() as session:
+                    store.save_memory(session, self.project_id, span, text)
+                    session.commit()
+                done.append(text)
+                self.log("memory", f"Tóm tắt giai đoạn chương {span.first}-{span.last}.")
+
     # --------------------------------------------------------------------- plan
     def ensure_plan(self, number: int) -> dict[str, Any]:
         for _ in range(4):
@@ -378,11 +538,26 @@ class WritingEngine:
                 assert project is not None
                 planned = store.last_plan_number(session, self.project_id)
                 first = max(planned, project.first_chapter - 1) + 1
+            self.ensure_memory(first)
+            outline = self.ensure_outline()
+            with self.sf() as session:
+                project = session.get(WritingProject, self.project_id)
+                assert project is not None
                 canon = store.canon_snapshot(session, self.project_id, first)
                 bible = project.bible_md or ""
+                last = first + self.plan_batch - 1
+                due = store.due_threads(session, self.project_id, first, last)
             data = self._json(
                 role="writer",
-                messages=plan_messages(bible, canon, first, self.plan_batch),
+                messages=plan_messages(
+                    bible,
+                    canon,
+                    first,
+                    self.plan_batch,
+                    genre=self.genre,
+                    position=position_for(outline, first),
+                    due=due,
+                ),
                 temperature=0.8,
                 max_tokens=PLAN_MAX_TOKENS,
                 purpose="plan",
@@ -399,21 +574,8 @@ class WritingEngine:
         self, bible: str, plan: dict[str, Any], idx: int, canon: store.Canon, so_far: str
     ) -> str:
         number = plan["number"]
-        messages = scene_messages(bible, canon, plan, idx, so_far)
-        draft_a = self._whole(
-            role="writer",
-            messages=messages,
-            temperature=0.95,
-            max_tokens=SCENE_MAX_TOKENS,
-            purpose="scene_a",
-        ).strip()
-        draft_b = self._whole(
-            role="writer",
-            messages=messages,
-            temperature=0.75,
-            max_tokens=SCENE_MAX_TOKENS,
-            purpose="scene_b",
-        ).strip()
+        messages = scene_messages(bible, canon, plan, idx, so_far, self.genre)
+        draft_a, draft_b = self._two_drafts(messages)
 
         # An empty or cut-off draft is not worth a judge's time: prefer the complete ones.
         usable = [d for d in (draft_a, draft_b) if d]
@@ -435,7 +597,7 @@ class WritingEngine:
             try:
                 verdict = self._json(
                     role="judge",
-                    messages=pair_messages(canon.facts, pair[0], pair[1]),
+                    messages=pair_messages(canon.facts, pair[0], pair[1], self.genre),
                     temperature=0.2,
                     max_tokens=400,
                     purpose="scene_pair",
@@ -460,7 +622,7 @@ class WritingEngine:
         edited = _strip_delimiters(
             self._whole(
                 role="editor",
-                messages=edit_messages(picked),
+                messages=edit_messages(picked, self.genre),
                 temperature=0.4,
                 max_tokens=SCENE_MAX_TOKENS,
                 purpose="scene_edit",
@@ -477,6 +639,28 @@ class WritingEngine:
             edited = picked
         return edited
 
+    def _two_drafts(self, messages: list[dict[str, str]]) -> tuple[str, str]:
+        """Two drafts of one scene, at two temperatures. In parallel when asked: the calls are
+        independent, each reserves its own budget, and the ledger orders them by purpose."""
+
+        def draft(temperature: float, purpose: str) -> str:
+            return self._whole(
+                role="writer",
+                messages=messages,
+                temperature=temperature,
+                max_tokens=SCENE_MAX_TOKENS,
+                purpose=purpose,
+            ).strip()
+
+        if not self.parallel_drafts:
+            return draft(0.95, "scene_a"), draft(0.75, "scene_b")
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(draft, 0.95, "scene_a")
+            second = pool.submit(draft, 0.75, "scene_b")
+            return first.result(), second.result()
+
     # ---------------------------------------------------------------- evaluation
     def _evaluate(
         self,
@@ -484,17 +668,29 @@ class WritingEngine:
         scenes: list[str] | None,
         plan: dict[str, Any],
         canon: store.Canon,
+        states: list[str] | None = None,
     ) -> tuple[list[Issue], dict[str, Any]]:
+        _ = self.genre  # the genre's cliché list is in the gates from here on
         issues = hard_checks(
             body, scenes=scenes, expected_scenes=len(plan["scenes"]), cfg=self.gates
         )
+        shown = SCENE_BREAK.join(scenes) if scenes else body
         check: dict[str, Any] = {}
         compact = False
         for attempt in range(JUDGE_ATTEMPTS):
             try:
                 reply = self._json(
                     role="judge",
-                    messages=check_messages(canon.facts, body, canon.threads, compact=compact),
+                    messages=check_messages(
+                        canon.facts,
+                        shown,
+                        canon.threads,
+                        compact=compact,
+                        genre=self.genre,
+                        plan=plan,
+                        states=states,
+                        scenes=len(scenes) if scenes else None,
+                    ),
                     temperature=0.1,
                     max_tokens=CHECK_MAX_TOKENS,
                     purpose="chapter_check",
@@ -521,17 +717,44 @@ class WritingEngine:
                 continue
             severity = str(item.get("muc_do", "")).lower()
             heavy = severity.startswith("nặng") or severity.startswith("nang")
-            issues.append(Issue("contradiction", str(item.get("mo_ta", ""))[:300], blocking=heavy))
+            scene = _scene_index(item.get("canh"), len(scenes) if scenes else 0)
+            issues.append(
+                Issue(
+                    "contradiction", str(item.get("mo_ta", ""))[:300], blocking=heavy, scene=scene
+                )
+            )
         if check.get("hook") is False:
-            issues.append(Issue("weak_hook", "Kết chương chưa gài móc.", blocking=False))
+            issues.append(
+                Issue("weak_hook", "Kết chương chưa gài móc.", blocking=self.gates.block_weak_hook)
+            )
+        issues.extend(self._score_issues(check))
         return issues, check
+
+    def _score_issues(self, check: dict[str, Any]) -> list[Issue]:
+        scores = _scores(check.get("diem"))
+        check["diem"] = scores  # kept clean for the flags
+        out: list[Issue] = []
+        for key, value in scores.items():
+            if value > self.gates.min_score:
+                continue
+            blocking = key not in SOFT_CRITERIA and (
+                key != "moc_cuoi" or self.gates.block_weak_hook
+            )
+            out.append(
+                Issue(f"score.{key}", f"Giám khảo chấm {CRITERIA[key]}: {value}/10.", blocking)
+            )
+        return out
 
     def _revise(self, bible: str, canon: store.Canon, body: str, issues: list[Issue]) -> str:
         text = _strip_delimiters(
             self._whole(
                 role="writer",
                 messages=revise_messages(
-                    bible, canon.facts, body, [f"{i.code}: {i.detail}" for i in issues]
+                    bible,
+                    canon.facts,
+                    body,
+                    [f"{i.code}: {i.detail}" for i in issues],
+                    self.genre,
                 ),
                 temperature=0.7,
                 max_tokens=REVISE_MAX_TOKENS,
@@ -542,19 +765,54 @@ class WritingEngine:
             return ""  # too short or cut off mid-sentence: keep the previous version
         return text
 
+    def _patch(
+        self,
+        bible: str,
+        canon: store.Canon,
+        scenes: list[str],
+        issues: list[Issue],
+        number: int,
+    ) -> list[str] | None:
+        """Rewrite only the scenes the judge named; None when a rewrite came back unusable."""
+        out = list(scenes)
+        for index in sorted({i.scene for i in issues if i.scene}):
+            original = out[index - 1]
+            text = _strip_delimiters(
+                self._whole(
+                    role="writer",
+                    messages=patch_messages(
+                        bible,
+                        canon.facts,
+                        "\n\n".join(out[: index - 1]),
+                        original,
+                        [f"{i.code}: {i.detail}" for i in issues if i.scene == index],
+                        self.genre,
+                    ),
+                    temperature=0.7,
+                    max_tokens=SCENE_MAX_TOKENS,
+                    purpose="patch",
+                )
+            )
+            if len(words(text)) < 0.6 * len(words(original)) or not ends_cleanly(text):
+                self.log("patch_rejected", f"Cảnh {index}: bản sửa hỏng, sửa cả chương.", number)
+                return None
+            out[index - 1] = text
+        return out
+
     def _polish(
         self,
         bible: str,
         plan: dict[str, Any],
         canon: store.Canon,
         scenes: list[str],
+        states: list[str] | None = None,
     ) -> tuple[_Best, int]:
         body = "\n\n".join(scenes)
         current_scenes: list[str] | None = scenes
         best: _Best | None = None
         evaluations = 0
         for attempt in range(MAX_REVISIONS + 1):
-            issues, check = self._evaluate(body, current_scenes, plan, canon)
+            issues, check = self._evaluate(body, current_scenes, plan, canon, states)
             evaluations += 1
             score = sum(10 for i in issues if i.blocking) + len(issues)
             if best is None or score < best.score:
@@ -564,6 +822,20 @@ class WritingEngine:
             fixable = [i for i in issues if i.blocking and i.code != JUDGE_FAILED]
             if not fixable:
                 break  # only the judge is missing: rewriting the text would not help
+            if current_scenes is not None and all(i.scene for i in fixable):
+                patched = self._patch(bible, canon, current_scenes, fixable, plan["number"])
+                if patched is not None:
+                    self.log(
+                        "scene_patch",
+                        f"Vòng sửa {attempt + 1} (chỉ sửa cảnh "
+                        + ", ".join(str(n) for n in sorted({i.scene or 0 for i in fixable}))
+                        + "): "
+                        + "; ".join(i.code for i in fixable),
+                        plan["number"],
+                    )
+                    current_scenes = patched
+                    body = "\n\n".join(patched)
+                    continue
             revised = self._revise(bible, canon, body, fixable)
             self.log(
                 "revision",
@@ -610,7 +882,24 @@ class WritingEngine:
             best.issues.append(
                 Issue("evidence.missing", f"{dropped} điều không có câu trích đúng, đã bỏ.", False)
             )
+        best.issues.extend(self._state_issues(number, delta))
         return delta
+
+    def _state_issues(self, number: int, delta: dict[str, Any]) -> list[Issue]:
+        """A dead person acting, or a rank falling with no reason: the chapter is held."""
+        new = [
+            Claim(a["subject"], a["predicate"], a["value"], a.get("quote", ""), number)
+            for a in delta.get("assertions") or []
+        ]
+        if not new:
+            return []
+        with self.sf() as session:
+            claims, names = store.state_claims(session, self.project_id, number)
+            project = session.get(WritingProject, self.project_id)
+            bible = project.bible_md if project is not None else ""
+        ladder = ladder_from_bible(bible or "", self.genre.ranks)
+        found = check_states(latest_states(claims), new, ladder, names=names)
+        return [Issue(f.code, f.detail, True) for f in found]
 
     # ------------------------------------------------------------------ chapter
     def write_chapter(self, number: int) -> ChapterResult:
@@ -640,6 +929,7 @@ class WritingEngine:
             notes = store.character_notes(session, self.project_id, number, mentioned, known=known)
             old_facts = store.pinned_facts(session, self.project_id, number, mentioned, known=known)
             canon = replace(canon, facts=[*notes, *old_facts, *canon.facts])
+        states = notes
 
         scenes: list[str] = []
         for idx in range(len(plan["scenes"])):
@@ -654,25 +944,31 @@ class WritingEngine:
                 session.commit()
             scenes.append(text)
 
-        best, evaluations = self._polish(bible, plan, canon, scenes)
+        best, evaluations = self._polish(bible, plan, canon, scenes, states)
         knowledge = self._extract(number, best)
         flagged = any(i.blocking for i in best.issues)
         flags = {
             "issues": [i.to_dict() for i in best.issues],
             "accepted_with_flags": flagged,
             "evaluations": evaluations,
-            "metrics": metrics(best.body),
+            "metrics": metrics(best.body, self.gates.cliche_list()),
+            "genre": self.genre.key,
         }
+        scores = _scores(best.check.get("diem"))
+        if scores:
+            flags["scores"] = scores  # clean integers only: the overview averages them in SQL
+        opened, due = _threads_opened(best.check.get("threads_opened"))
         summary = str(best.check.get("summary") or best.body[:400]).strip()
         committed = dict(
             title=plan["title"],
             body=best.body,
             summary=summary,
             facts=best.check.get("new_facts"),
-            threads_opened=best.check.get("threads_opened"),
+            threads_opened=opened,
             threads_closed=resolve_closed_threads(best.check.get("threads_closed"), canon.threads),
             flags=flags,
             knowledge=knowledge,
+            thread_due=due,
         )
         with self.sf() as session:
             draft_id = store.save_draft(

@@ -46,7 +46,7 @@ def test_the_story_waits_for_the_owner_to_pick_a_direction(client, engine, test_
         assert "Hướng 2" in project.bible_md and "thêm hài" in project.bible_md
         assert "choose_direction" not in project.brief_json
         kinds = sorted(a.kind for a in s.scalars(select(PlanningArtifact)))
-        assert kinds == ["CHOSEN_DIRECTION", "DIRECTIONS"]
+        assert kinds == ["CHOSEN_DIRECTION", "DIRECTIONS", "OUTLINE"]
         assert s.scalars(select(ChapterPlan)).first() is not None
     assert client.post(f"{url}/runs/direction", json={"pick": 0}).status_code == 404
 

@@ -7,7 +7,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
-from nie_core.writing.prompts import CLICHES
+from nie_core.writing.genres import GENERAL_CLICHES
 from nie_core.writing.text import ends_cleanly, words
 
 _CJK = re.compile(r"[㐀-鿿豈-﫿]")
@@ -39,9 +39,13 @@ class Issue:
     code: str
     detail: str
     blocking: bool = True
+    scene: int | None = None  # 1-based scene the judge found it in; None when unknown
 
     def to_dict(self) -> dict[str, Any]:
-        return {"code": self.code, "detail": self.detail, "blocking": self.blocking}
+        out: dict[str, Any] = {"code": self.code, "detail": self.detail, "blocking": self.blocking}
+        if self.scene is not None:
+            out["scene"] = self.scene
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,12 +60,21 @@ class GateConfig:
     long_repeat_words: int = 8  # one sentence this long used 3+ times is already too much
     min_vietnamese_ratio: float = 0.25
     max_cjk_ratio: float = 0.005
+    # The genre's list (general plus its own); None is the general list.
+    cliches: tuple[str, ...] | None = None
+    # A weak ending hook holds the chapter only when the owner asked for it.
+    block_weak_hook: bool = False
+    # A judge score at or under this holds the chapter (criteria in prompts.CRITERIA).
+    min_score: int = 3
+
+    def cliche_list(self) -> tuple[str, ...]:
+        return self.cliches if self.cliches is not None else GENERAL_CLICHES
 
 
 __all__ = ["GateConfig", "Issue", "hard_checks", "metrics", "words"]
 
 
-def metrics(text: str) -> dict[str, Any]:
+def metrics(text: str, cliches: tuple[str, ...] | None = None) -> dict[str, Any]:
     tokens = [t.lower() for t in words(text)]
     lowered = text.lower()
     grams = Counter(" ".join(tokens[i : i + 4]) for i in range(max(len(tokens) - 3, 0)))
@@ -69,7 +82,9 @@ def metrics(text: str) -> dict[str, Any]:
     return {
         "words": len(tokens),
         "avg_sentence_words": round(len(tokens) / max(len(sentences), 1), 1),
-        "cliches": {c: lowered.count(c) for c in CLICHES if lowered.count(c) > 1},
+        "cliches": {
+            c: lowered.count(c) for c in (cliches or GENERAL_CLICHES) if lowered.count(c) > 1
+        },
         "repeated_4grams": [g for g, k in grams.most_common(8) if k >= 3],
     }
 
@@ -120,9 +135,11 @@ def hard_checks(
             issues.append(Issue("cjk_text", "Lẫn chữ Hán/Trung trong văn bản."))
 
     lowered = body.lower()
-    per = {c: lowered.count(c) for c in CLICHES}
+    per = {c: lowered.count(c) for c in cfg.cliche_list()}
     over = {c: k for c, k in per.items() if k > cfg.max_per_cliche}
-    if over or sum(per.values()) > cfg.max_total_cliches:
+    # The total allowed grows with the chapter, like the repeated phrases below.
+    total_allowed = max(cfg.max_total_cliches, cfg.max_total_cliches * count // cfg.min_words)
+    if over or sum(per.values()) > total_allowed:
         detail = ", ".join(
             f"'{c}' ×{k}" for c, k in sorted(per.items(), key=lambda x: -x[1])[:5] if k
         )

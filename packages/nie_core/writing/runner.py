@@ -282,6 +282,7 @@ def execute_run(
         project_id,
         read_workers=settings.max_llm_concurrency,
         lease=(run_id, held_epoch),
+        parallel_drafts=settings.writing_parallel_drafts and settings.max_llm_concurrency >= 2,
     )
     if llm.model_for("judge") == llm.model_for("writer"):
         engine.log("judge_same_model", "Giám khảo dùng cùng model với người viết.")

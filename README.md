@@ -75,6 +75,10 @@ docker compose ps
 
 All published ports bind to `127.0.0.1`. The API is `http://127.0.0.1:8000/api/v1`.
 
+## Automatic updates on the Windows machine
+
+`pwsh -File .\scripts\cd.ps1 install -BackupDir <folder on another disk>` registers a Task Scheduler job that pulls `main` once CI is green, rebuilds, restarts `api` and `worker`, checks health and rolls back on failure. A database migration always waits for `cd.ps1 approve-migration` (or `-AutoMigrate`) and a backup first. Vietnamese guide: [`docs/operations/CD.md`](docs/operations/CD.md).
+
 ## Layout
 
 | Path | Content |

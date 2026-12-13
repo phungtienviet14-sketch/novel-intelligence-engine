@@ -256,3 +256,13 @@ Thỉnh thoảng thử xem bản sao còn khôi phục được không (dữ li�
 ```
 
 **Cảnh báo:** đừng chạy `docker compose down -v`. Tùy chọn `-v` xóa sạch toàn bộ truyện đã viết.
+
+## 12. Tự cập nhật bản mới
+
+Cài một lần (cần PowerShell 7: `winget install --id Microsoft.PowerShell --source winget`):
+
+```powershell
+pwsh -File .\scripts\cd.ps1 install -BackupDir D:\nie-backup
+```
+
+Từ đó, mỗi khi `main` trên GitHub có bản mới đã qua kiểm tra, máy tự kéo về, build lại và khởi động lại trong khoảng 10 phút, và quay về bản cũ nếu bản mới không chạy. Khi bản mới cần nâng cơ sở dữ liệu, máy **dừng lại chờ bạn**: `pwsh -File .\scripts\cd.ps1 status` sẽ báo, và bạn duyệt bằng `pwsh -File .\scripts\cd.ps1 approve-migration` (máy sao lưu vào `D:\nie-backup` trước khi nâng). Chi tiết: `docs\operations\CD.md`.

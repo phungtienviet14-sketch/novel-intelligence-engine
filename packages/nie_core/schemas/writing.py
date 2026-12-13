@@ -26,6 +26,13 @@ Hostname = Annotated[
 ]
 
 
+# The keys of nie_core.writing.genres.GENRES (a test keeps them in step).
+GenreKey = Literal[
+    "tien_hiep", "do_thi_he_thong", "tong_tai_ngon_tinh", "trong_sinh", "huyen_huyen"
+]
+ExportFormat = Literal["txt", "md", "epub", "json"]
+
+
 class BriefIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -36,6 +43,8 @@ class BriefIn(BaseModel):
     avoids: str | None = Field(default=None, max_length=2000)
     # Stop before the first chapter and let the owner pick where the story goes.
     choose_direction: bool = False
+    # How long the story is meant to be; the outline is cut to it. Omit for 300 chapters.
+    target_chapters: int | None = Field(default=None, ge=10, le=5000)
 
 
 class WritingProjectCreate(BaseModel):
@@ -43,6 +52,7 @@ class WritingProjectCreate(BaseModel):
 
     title: str = Field(min_length=1, max_length=300)
     brief: BriefIn = Field(default_factory=lambda: BriefIn())
+    genre: GenreKey = "tien_hiep"
     # Capped by the server-side NIE_LLM_BUDGET_USD. Omit to use that cap.
     budget_usd: float | None = Field(default=None, gt=0, le=1000)
 
@@ -53,6 +63,40 @@ class WritingProjectCreate(BaseModel):
         if not value:
             raise ValueError("Tên truyện không được để trống.")
         return value
+
+
+class WritingProjectUpdate(BaseModel):
+    """What the owner may change after creating a story. Omitted fields stay as they are."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=300)
+    # Replaces the whole brief. It shapes the bible, so it changes nothing once that is written.
+    brief: BriefIn | None = None
+    # Only before the bible is written: the bible is built for one genre.
+    genre: GenreKey | None = None
+    budget_usd: float | None = Field(default=None, gt=0, le=1000)
+
+    @field_validator("title")
+    @classmethod
+    def _title_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("Tên truyện không được để trống.")
+        return value
+
+
+class BibleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bible_md: str = Field(min_length=20, max_length=60000)
+
+    @field_validator("bible_md")
+    @classmethod
+    def _storable(cls, value: str) -> str:
+        return value.replace("\x00", "").strip()
 
 
 class RunCreate(BaseModel):
@@ -132,6 +176,12 @@ class ProjectOut(BaseModel):
     source_read: int
     run: RunOut | None
     created_at: datetime
+    genre: str = "tien_hiep"
+    archived_at: datetime | None = None
+    # Open threads more than 20 chapters past the chapter they should have paid off by.
+    overdue_threads: int = 0
+    # The judge's average score per criterion over the written chapters (1-10).
+    avg_scores: dict[str, float] = Field(default_factory=dict)
 
 
 class ChapterItem(BaseModel):

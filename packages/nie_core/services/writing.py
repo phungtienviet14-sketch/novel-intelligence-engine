@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import Float, and_, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -48,10 +48,14 @@ from nie_core.schemas.writing import (
     UsageOut,
     UsageRow,
     WritingProjectCreate,
+    WritingProjectUpdate,
 )
 from nie_core.services.projects import slugify
 from nie_core.writing import store
+from nie_core.writing.export import ExportBook, ExportChapter, render
 from nie_core.writing.gates import NOT_DISMISSABLE
+from nie_core.writing.genres import get_genre
+from nie_core.writing.prompts import CRITERIA
 
 _ACTIVE = (
     RunStatus.QUEUED.value,
@@ -161,7 +165,16 @@ def overview(session: Session, project: WritingProject, ceiling: float) -> Proje
         )
     )
     source_total, source_read = _source_progress(session, project)
+    scores = session.execute(
+        select(
+            *(func.avg(cast(Chapter.flags_json["scores"][key].astext, Float)) for key in CRITERIA)
+        ).where(Chapter.project_id == project.id, Chapter.flags_json.has_key("scores"))
+    ).one()
     return ProjectOut(
+        genre=project.genre,
+        archived_at=project.archived_at,
+        overdue_threads=store.overdue_threads(session, project.id),
+        avg_scores={k: round(float(v), 2) for k, v in zip(CRITERIA, scores, strict=True) if v},
         first_chapter=project.first_chapter,
         source_chapters=source_total,
         source_read=source_read,
@@ -187,6 +200,7 @@ def create_project(session: Session, settings: Settings, data: WritingProjectCre
     project = WritingProject(
         slug=_unique_slug(session, data.title),
         title=data.title.strip(),
+        genre=data.genre,
         brief_json=brief,
         budget_usd=own,
         is_dry_run=settings.llm_provider == "mock",
@@ -197,9 +211,103 @@ def create_project(session: Session, settings: Settings, data: WritingProjectCre
     return overview(session, project, cap)
 
 
-def list_projects(session: Session, ceiling: float) -> list[ProjectOut]:
-    projects = session.scalars(select(WritingProject).order_by(WritingProject.created_at.desc()))
-    return [overview(session, p, ceiling) for p in projects.all()]
+def list_projects(session: Session, ceiling: float, *, archived: bool = False) -> list[ProjectOut]:
+    """Stories newest first; archived ones only when asked for."""
+    query = select(WritingProject).order_by(WritingProject.created_at.desc())
+    query = query.where(
+        WritingProject.archived_at.is_not(None)
+        if archived
+        else WritingProject.archived_at.is_(None)
+    )
+    return [overview(session, p, ceiling) for p in session.scalars(query).all()]
+
+
+def _has_active_run(session: Session, project_id: uuid.UUID) -> bool:
+    return bool(
+        session.scalar(
+            select(func.count()).where(
+                WritingRun.project_id == project_id, WritingRun.status.in_(_ACTIVE)
+            )
+        )
+    )
+
+
+def update_project(
+    session: Session, settings: Settings, project_id: uuid.UUID, data: WritingProjectUpdate
+) -> ProjectOut:
+    project = get_project(session, project_id)
+    if data.genre is not None and data.genre != project.genre:
+        if project.bible_md or project.source_revision_id is not None:
+            raise ConflictError("Bible đã viết theo thể loại cũ: không đổi thể loại được nữa.")
+        project.genre = data.genre
+    if data.title is not None:
+        project.title = data.title
+    if data.brief is not None:
+        brief = {k: v for k, v in data.brief.model_dump().items() if v}
+        if brief != project.brief_json and project.bible_md:
+            raise ConflictError("Bible đã viết theo đề bài cũ: sửa bible thay vì sửa đề bài.")
+        project.brief_json = brief
+    if data.budget_usd is not None:
+        project.budget_usd = Decimal(str(min(data.budget_usd, settings.llm_budget_usd)))
+    session.commit()
+    session.refresh(project)
+    return overview(session, project, settings.llm_budget_usd)
+
+
+def set_archived(
+    session: Session, settings: Settings, project_id: uuid.UUID, archived: bool
+) -> ProjectOut:
+    project = get_project(session, project_id)
+    if archived and _has_active_run(session, project_id):
+        raise ConflictError("Đang có lượt chạy chưa kết thúc: dừng nó trước khi cất truyện.")
+    project.archived_at = datetime.now(UTC) if archived else None
+    session.commit()
+    session.refresh(project)
+    return overview(session, project, settings.llm_budget_usd)
+
+
+def replace_bible(session: Session, project_id: uuid.UUID, bible_md: str) -> BibleOut:
+    """The owner rewrites the bible. Chapters not yet written are planned again from it."""
+    project = get_project(session, project_id)
+    if _has_active_run(session, project_id):
+        raise ConflictError("Đang có lượt chạy chưa kết thúc: dừng nó trước khi sửa bible.")
+    if project.bible_md == bible_md:
+        raise ConflictError("Không có gì thay đổi.")
+    store.replace_bible(session, project_id, bible_md)
+    store.add_decision(session, project_id, "bible_edited", "Chủ truyện sửa bible.")
+    session.commit()
+    return BibleOut(bible_md=project.bible_md, premise=project.chosen_premise_json)
+
+
+def export_project(session: Session, project_id: uuid.UUID, fmt: str) -> tuple[bytes, str, str]:
+    """The story in one file: (content, media type, file name)."""
+    project = get_project(session, project_id)
+    rows = session.scalars(
+        select(Chapter).where(Chapter.project_id == project_id).order_by(Chapter.number)
+    ).all()
+    genre = get_genre(project.genre)
+    book = ExportBook(
+        id=str(project.id),
+        slug=project.slug,
+        title=project.title,
+        genre=genre.key,
+        genre_name=genre.name,
+        description=str((project.chosen_premise_json or {}).get("logline") or ""),
+        created_at=project.created_at,
+        chapters=[
+            ExportChapter(
+                number=c.number,
+                title=c.title,
+                body=c.body,
+                summary=c.summary or "",
+                word_count=c.word_count,
+                flagged=bool((c.flags_json or {}).get("accepted_with_flags")),
+            )
+            for c in rows
+        ],
+    )
+    content, media, ext = render(book, fmt)
+    return content, media, f"{project.slug}.{ext}"
 
 
 def project_overview(session: Session, project_id: uuid.UUID, ceiling: float) -> ProjectOut:

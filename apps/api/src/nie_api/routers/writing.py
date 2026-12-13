@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Response
 from sqlalchemy.orm import Session
 
 from nie_api.dependencies import (
@@ -17,6 +17,7 @@ from nie_api.dependencies import (
 from nie_core.config import Settings
 from nie_core.schemas.writing import (
     BibleOut,
+    BibleUpdate,
     CanonCommitOut,
     ChapterCorrection,
     ChapterItem,
@@ -25,6 +26,7 @@ from nie_core.schemas.writing import (
     DecisionOut,
     DirectionChoice,
     DraftOut,
+    ExportFormat,
     HeldDecision,
     InvocationOut,
     MergeRequest,
@@ -39,6 +41,7 @@ from nie_core.schemas.writing import (
     RunOut,
     UsageOut,
     WritingProjectCreate,
+    WritingProjectUpdate,
 )
 from nie_core.services import rights as rights_service
 from nie_core.services import writing as service
@@ -66,9 +69,11 @@ def create_project(
 
 @router.get("/projects", response_model=list[ProjectOut])
 def list_projects(
-    session: Session = Depends(get_session), settings: Settings = Depends(get_settings_dep)
+    archived: bool = Query(default=False),
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
 ) -> list[ProjectOut]:
-    return service.list_projects(session, settings.llm_budget_usd)
+    return service.list_projects(session, settings.llm_budget_usd, archived=archived)
 
 
 @router.get("/projects/{project_id}", response_model=ProjectOut)
@@ -78,6 +83,50 @@ def get_project(
     settings: Settings = Depends(get_settings_dep),
 ) -> ProjectOut:
     return service.project_overview(session, project_id, settings.llm_budget_usd)
+
+
+@router.patch(
+    "/projects/{project_id}", response_model=ProjectOut, dependencies=[Depends(require_json)]
+)
+def update_project(
+    project_id: uuid.UUID,
+    body: WritingProjectUpdate,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
+) -> ProjectOut:
+    return service.update_project(session, settings, project_id, body)
+
+
+@router.post("/projects/{project_id}/archive", response_model=ProjectOut)
+def archive_project(
+    project_id: uuid.UUID,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
+) -> ProjectOut:
+    return service.set_archived(session, settings, project_id, True)
+
+
+@router.post("/projects/{project_id}/unarchive", response_model=ProjectOut)
+def unarchive_project(
+    project_id: uuid.UUID,
+    session: Session = Depends(get_session),
+    settings: Settings = Depends(get_settings_dep),
+) -> ProjectOut:
+    return service.set_archived(session, settings, project_id, False)
+
+
+@router.get("/projects/{project_id}/export")
+def export_project(
+    project_id: uuid.UUID,
+    format: ExportFormat = Query(default="txt"),  # noqa: A002 - the query name readers see
+    session: Session = Depends(get_session),
+) -> Response:
+    content, media, filename = service.export_project(session, project_id, format)
+    return Response(
+        content=content,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post(
@@ -165,6 +214,15 @@ def get_bible(project_id: uuid.UUID, session: Session = Depends(get_session)) ->
 
 
 # The API has no login: like the rights writes, refuse what another origin could send.
+@router.put(
+    "/projects/{project_id}/bible", response_model=BibleOut, dependencies=[Depends(require_json)]
+)
+def replace_bible(
+    project_id: uuid.UUID, body: BibleUpdate, session: Session = Depends(get_session)
+) -> BibleOut:
+    return service.replace_bible(session, project_id, body.bible_md)
+
+
 @router.put(
     "/projects/{project_id}/chapters/{number}",
     response_model=ChapterOut,

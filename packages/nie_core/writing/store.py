@@ -11,7 +11,7 @@ import json
 import re
 import uuid
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import count
 from typing import Any
@@ -47,6 +47,7 @@ from nie_core.db.models import (
 from nie_core.llm.types import LeaseLost
 from nie_core.writing.gates import NOT_DISMISSABLE
 from nie_core.writing.knowledge import norm
+from nie_core.writing.state import Claim, canonical_predicate
 from nie_core.writing.text import words
 
 SOURCE_TAIL_CHARS = 2500
@@ -69,6 +70,8 @@ class Canon:
     threads: list[str]
     tail: str
     scene_length: str = DEFAULT_SCENE_LENGTH
+    # Arc and volume summaries for chapters older than the summary window, oldest first.
+    history: list[str] = field(default_factory=list)
 
 
 def scene_length_for(chapter_words: float) -> str:
@@ -147,11 +150,14 @@ def canon_snapshot(
     max_facts: int = CANON_FACT_WINDOW,
     max_threads: int = MAX_THREADS_IN_PROMPT,
 ) -> Canon:
+    history, covered, _ = _memory(session, project_id, upto, max_summaries)
+    # With history the window starts where it ends, so no chapter falls between the two.
+    room = min(upto - 1 - covered, max_summaries + ARC_CHAPTERS) if history else max_summaries
     rows = session.execute(
         select(Chapter.number, Chapter.summary)
-        .where(Chapter.project_id == project_id, Chapter.number < upto)
+        .where(Chapter.project_id == project_id, Chapter.number < upto, Chapter.number > covered)
         .order_by(Chapter.number.desc())
-        .limit(max_summaries)
+        .limit(max(room, 0))
     ).all()
     facts = session.scalars(
         select(CanonFact.fact)
@@ -205,6 +211,7 @@ def canon_snapshot(
         threads=list(reversed(threads)),
         tail=ending,
         scene_length=scene_length,
+        history=history,
     )
 
 
@@ -456,6 +463,7 @@ def approve_draft(session: Session, draft: Draft) -> bool:
         release_id=draft.release_id,
         draft_id=draft.id,
         knowledge=payload.get("knowledge"),
+        thread_due=payload.get("thread_due"),
     )
 
 
@@ -561,6 +569,7 @@ def commit_chapter(
     release_id: str | None = None,
     draft_id: uuid.UUID | None = None,
     knowledge: dict[str, Any] | None = None,
+    thread_due: dict[str, int] | None = None,
 ) -> bool:
     """Atomically store the chapter, its canon deltas and clear its drafts.
 
@@ -607,8 +616,14 @@ def commit_chapter(
         for thread in _clean_list(threads_opened, MAX_THREADS_PER_CHAPTER):
             if thread.casefold() not in open_keys:  # the model often re-announces a thread
                 open_keys.add(thread.casefold())
+                due = _due_for(thread, thread_due, number)
                 session.add(
-                    CanonThread(project_id=project_id, thread=thread, opened_chapter=number)
+                    CanonThread(
+                        project_id=project_id,
+                        thread=thread,
+                        opened_chapter=number,
+                        due_chapter=due,
+                    )
                 )
         to_close = {
             thread_id
@@ -651,6 +666,62 @@ def commit_chapter(
     except Exception:
         session.rollback()
         raise
+
+
+MAX_THREAD_DELAY = 200  # a thread "due in 5000 chapters" has no due date
+
+
+def _due_for(thread: str, thread_due: dict[str, int] | None, number: int) -> int | None:
+    """The chapter a new thread should be paid off by: ``number`` plus the judge's estimate."""
+    if not thread_due:
+        return None
+    wanted = norm(thread)
+    for text, after in thread_due.items():
+        if norm(str(text)) == wanted:
+            try:
+                delay = int(after)
+            except (TypeError, ValueError):
+                return None
+            return number + delay if 0 < delay <= MAX_THREAD_DELAY else None
+    return None
+
+
+def due_threads(
+    session: Session, project_id: uuid.UUID, first: int, last: int, limit: int = 8
+) -> list[str]:
+    """Open threads whose due chapter falls on or before ``last`` (overdue ones first)."""
+    rows = session.execute(
+        select(CanonThread.thread, CanonThread.due_chapter)
+        .where(
+            *_open_threads(project_id),
+            CanonThread.opened_chapter < first,
+            CanonThread.due_chapter.is_not(None),
+            CanonThread.due_chapter <= last,
+        )
+        .order_by(CanonThread.due_chapter, CanonThread.created_at)
+        .limit(limit)
+    ).all()
+    return [f"{thread} (hạn chương {due})" for thread, due in rows]
+
+
+OVERDUE_GRACE = 20  # chapters past its due date before a thread counts as forgotten
+
+
+def overdue_threads(session: Session, project_id: uuid.UUID) -> int:
+    """Open threads more than OVERDUE_GRACE chapters past due, measured from the last chapter."""
+    last = session.scalar(
+        select(func.coalesce(func.max(Chapter.number), 0)).where(Chapter.project_id == project_id)
+    )
+    return int(
+        session.scalar(
+            select(func.count()).where(
+                *_open_threads(project_id),
+                CanonThread.due_chapter.is_not(None),
+                CanonThread.due_chapter < int(last or 0) - OVERDUE_GRACE,
+            )
+        )
+        or 0
+    )
 
 
 def reject_chapter(session: Session, project_id: uuid.UUID, number: int) -> None:
@@ -1021,10 +1092,8 @@ def character_notes(
     for profile in known if known is not None else profiles(session, project_id, upto):
         if not any(_named_in(norm(n), haystack) for n in (profile.name, *profile.aliases)):
             continue
-        latest = {norm(f.predicate): f for f in profile.facts}
-        stated = "; ".join(
-            f"{f.predicate}: {f.value} (ch.{f.chapter_number})" for f in latest.values()
-        )
+        latest = {canonical_predicate(f.predicate): f for f in profile.facts}
+        stated = "; ".join(f"{key}: {f.value} (ch.{f.chapter_number})" for key, f in latest.items())
         lines.append(f"Hồ sơ {profile.name}: {stated}")
     return lines[:limit]
 
@@ -1165,6 +1234,31 @@ def choose_direction(
     )
 
 
+def replace_bible(session: Session, project_id: uuid.UUID, bible_md: str) -> None:
+    """The owner's own bible. Plans, scene drafts and saved answers for chapters not yet written
+    were made from the old one and go. The caller commits."""
+    project = session.get(WritingProject, project_id, with_for_update=True)
+    assert project is not None
+    project.bible_md = bible_md
+    written = session.scalar(
+        select(func.coalesce(func.max(Chapter.number), 0)).where(Chapter.project_id == project_id)
+    )
+    after = int(written or 0)
+    session.execute(
+        delete(ChapterPlan).where(ChapterPlan.project_id == project_id, ChapterPlan.number > after)
+    )
+    session.execute(
+        delete(CallCheckpoint).where(
+            CallCheckpoint.project_id == project_id, CallCheckpoint.chapter_number > after
+        )
+    )
+    session.execute(
+        delete(SceneDraft).where(
+            SceneDraft.project_id == project_id, SceneDraft.chapter_number > after
+        )
+    )
+
+
 def add_plan_note(session: Session, project_id: uuid.UUID, number: int, note: str) -> None:
     """What the owner wants different when the chapter is written again."""
     plan = session.scalar(
@@ -1190,3 +1284,172 @@ def retract_assertion(session: Session, project_id: uuid.UUID, assertion_id: uui
         chapter_number=row.chapter_number,
     )
     return True
+
+
+# ------------------------------------------------------------------- long memory
+ARC_CHAPTERS = 10  # one arc summary per this many chapters
+VOLUME_ARCS = 5  # one volume summary per this many arcs (50 chapters)
+ARC_SUMMARY = "ARC_SUMMARY"
+VOLUME_SUMMARY = "VOLUME_SUMMARY"
+
+
+@dataclass(frozen=True, slots=True)
+class MemorySpan:
+    """A summary the canon needs and does not have: what it covers and what it is made from."""
+
+    kind: str
+    first: int
+    last: int
+    items: list[tuple[int, str]]
+    sha: str
+
+
+def _saved_memory(
+    session: Session, project_id: uuid.UUID
+) -> dict[tuple[str, int, int], tuple[str, str]]:
+    """Newest saved (sha, text) per span. Rows are never updated: a stale one is superseded."""
+    rows = session.scalars(
+        select(PlanningArtifact)
+        .where(
+            PlanningArtifact.project_id == project_id,
+            PlanningArtifact.kind.in_((ARC_SUMMARY, VOLUME_SUMMARY)),
+        )
+        .order_by(PlanningArtifact.created_at, PlanningArtifact.id)
+    )
+    out: dict[tuple[str, int, int], tuple[str, str]] = {}
+    for row in rows:
+        data = row.content_json or {}
+        try:
+            key = (row.kind, int(data["first"]), int(data["last"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[key] = (str(data.get("sha", "")), str(data.get("text", "")))
+    return out
+
+
+def _memory(
+    session: Session, project_id: uuid.UUID, upto: int, window: int
+) -> tuple[list[str], int, list[MemorySpan]]:
+    """History lines for the prompt, the last chapter they cover, and the summaries still missing.
+
+    Chapters older than the summary window are covered by arc summaries (10 chapters each); arcs
+    older than one more volume are folded into volume summaries (50 chapters each). A summary
+    whose inputs changed since it was written (a chapter corrected) is stale and missing again.
+    """
+    project = session.get(WritingProject, project_id)
+    start = (project.first_chapter if project is not None else 1) or 1
+    end = upto - window - 1  # the last chapter that needs history
+    if end < start + ARC_CHAPTERS - 1:
+        return [], start - 1, []
+    chapters = dict(
+        session.execute(
+            select(Chapter.number, Chapter.summary).where(
+                Chapter.project_id == project_id, Chapter.number >= start, Chapter.number <= end
+            )
+        ).all()
+    )
+    saved = _saved_memory(session, project_id)
+    arcs: list[tuple[int, int, str | None]] = []
+    todo: list[MemorySpan] = []
+    for first in range(start, end - ARC_CHAPTERS + 2, ARC_CHAPTERS):
+        last = first + ARC_CHAPTERS - 1
+        items = [(n, str(chapters.get(n) or "")) for n in range(first, last + 1)]
+        if any(n not in chapters for n in range(first, last + 1)):
+            break  # a gap: nothing after it can be summarised in order
+        sha = _sha(items)
+        got = saved.get((ARC_SUMMARY, first, last))
+        if got and got[0] == sha:
+            arcs.append((first, last, got[1]))
+        else:
+            arcs.append((first, last, None))
+            todo.append(MemorySpan(ARC_SUMMARY, first, last, items, sha))
+    lines: list[str] = []
+    covered = start - 1
+    span = ARC_CHAPTERS * VOLUME_ARCS
+    i = 0
+    while i < len(arcs):
+        group = arcs[i : i + VOLUME_ARCS]
+        full = len(group) == VOLUME_ARCS and group[-1][1] <= end - span
+        if full and all(text is not None for *_, text in group):
+            items = [(a, str(text)) for a, _, text in group]
+            first, last = group[0][0], group[-1][1]
+            sha = _sha(items)
+            got = saved.get((VOLUME_SUMMARY, first, last))
+            if got and got[0] == sha:
+                lines.append(f"Chương {first}-{last}: {got[1]}")
+                covered = last
+                i += VOLUME_ARCS
+                continue
+            todo.append(MemorySpan(VOLUME_SUMMARY, first, last, items, sha))
+        first, last, text = arcs[i]
+        if text is None:
+            break  # history stays in order: nothing after a missing arc is shown
+        lines.append(f"Chương {first}-{last}: {text}")
+        covered = last
+        i += 1
+    return lines, covered, todo
+
+
+def memory_todo(
+    session: Session, project_id: uuid.UUID, upto: int, window: int = 25
+) -> list[MemorySpan]:
+    return _memory(session, project_id, upto, window)[2]
+
+
+def save_memory(session: Session, project_id: uuid.UUID, span: MemorySpan, text: str) -> None:
+    """Keep one arc or volume summary. The caller commits."""
+    session.add(
+        PlanningArtifact(
+            project_id=project_id,
+            kind=span.kind,
+            chapter_number=span.last,
+            content_json={
+                "first": span.first,
+                "last": span.last,
+                "sha": span.sha,
+                "text": text.strip()[:4000],
+            },
+        )
+    )
+
+
+# ---------------------------------------------------------------------- outline
+OUTLINE = "OUTLINE"
+
+
+def load_outline(session: Session, project_id: uuid.UUID) -> dict[str, Any] | None:
+    row = session.scalar(
+        select(PlanningArtifact)
+        .where(PlanningArtifact.project_id == project_id, PlanningArtifact.kind == OUTLINE)
+        .order_by(PlanningArtifact.created_at.desc(), PlanningArtifact.id.desc())
+        .limit(1)
+    )
+    return dict(row.content_json) if row is not None else None
+
+
+def save_outline(session: Session, project_id: uuid.UUID, outline: dict[str, Any]) -> None:
+    """Keep the story outline (volumes, arcs). A newer one supersedes it. The caller commits."""
+    session.add(
+        PlanningArtifact(
+            project_id=project_id, kind=OUTLINE, chapter_number=0, content_json=outline
+        )
+    )
+
+
+# ------------------------------------------------------------------------ state
+def state_claims(
+    session: Session, project_id: uuid.UUID, upto: int
+) -> tuple[list[Claim], dict[str, str]]:
+    """Everything clean canon before ``upto`` says about each entity, oldest first, under the
+    entity's display name, and every alias (normalised) mapped to that name (normalised)."""
+    claims: list[Claim] = []
+    names: dict[str, str] = {}
+    for profile in profiles(session, project_id, upto):
+        key = norm(profile.name)
+        for name in (profile.name, *profile.aliases):
+            names[norm(name)] = key
+        claims.extend(
+            Claim(profile.name, f.predicate, f.value, f.quote, f.chapter_number)
+            for f in profile.facts
+        )
+    return claims, names

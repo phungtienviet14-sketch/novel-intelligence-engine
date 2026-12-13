@@ -161,7 +161,39 @@ def default_responder(model: str, messages: list[dict[str, str]]) -> str:
     if task == "pick_premise":
         return json.dumps({"pick": 1, "reason": "giả lập"}, ensure_ascii=False)
     if task == "bible":
-        return "# Bible giả lập\n\n## Premise\nMột tu sĩ nhỏ bé tìm đường trường sinh.\n"
+        return (
+            "# Bible giả lập\n\n## Premise\nMột tu sĩ nhỏ bé tìm đường trường sinh.\n\n"
+            "CẤP_BẬC: Luyện Khí | Trúc Cơ | Kết Đan | Nguyên Anh\n"
+        )
+    if task == "outline":
+        return json.dumps(
+            {
+                "volumes": [
+                    {
+                        "title": f"Tập giả lập {v}",
+                        "stage": v,
+                        "goal": "Mục tiêu tập",
+                        "arcs": [
+                            {
+                                "title": f"Arc giả lập {v}.{a}",
+                                "chapters": 20,
+                                "goal": "mục tiêu arc",
+                                "climax": "cao trào",
+                                "change": "thay đổi",
+                            }
+                            for a in (1, 2, 3)
+                        ],
+                    }
+                    for v in (1, 2)
+                ]
+            },
+            ensure_ascii=False,
+        )
+    if task == "arc_summary":
+        return "Tóm tắt giả lập của một giai đoạn: nhân vật chính mạnh hơn, một tuyến còn treo."
+    if task == "patch":
+        match = _TEXT.search(messages[-1]["content"])
+        return match.group(1) if match else make_prose(rng, 600)
     if task == "plan":
         chapters = [
             {
@@ -219,9 +251,17 @@ def default_responder(model: str, messages: list[dict[str, str]]) -> str:
                 "contradictions": [],
                 "summary": "Tóm tắt giả lập của chương.",
                 "new_facts": [f"Sự thật giả lập {rng.randint(1, 10**6)}"],
-                "threads_opened": [f"Tuyến giả lập {rng.randint(1, 10**6)}"],
+                "threads_opened": [{"tuyen": f"Tuyến giả lập {rng.randint(1, 10**6)}", "han": 8}],
                 "threads_closed": [0] if has_open_thread else [],
                 "hook": True,
+                "diem": {
+                    "bam_dan_y": 8,
+                    "luat_the_gioi": 8,
+                    "giong_va_ngoi_ke": 7,
+                    "trang_thai_nhan_vat": 8,
+                    "moc_cuoi": 7,
+                    "suc_hut": 7,
+                },
             },
             ensure_ascii=False,
         )

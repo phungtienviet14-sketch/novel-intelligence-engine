@@ -83,6 +83,13 @@ class Settings(BaseSettings):
     llm_price_in: float | None = Field(None, ge=0, validation_alias=_alias("LLM_PRICE_IN"))
     llm_price_out: float | None = Field(None, ge=0, validation_alias=_alias("LLM_PRICE_OUT"))
     llm_timeout_seconds: float = Field(300.0, gt=0)
+    # Settle DeepSeek calls at the cache-hit price for cached input and half price off-peak.
+    # Reservations always assume the dearest case; this only changes what is recorded as spent.
+    llm_offpeak_pricing: bool = True
+    # DeepSeek's peak hours, UTC, Monday to Friday ("01-04,06-10" = 08-11 and 13-17 in Vietnam).
+    llm_peak_hours_utc: str = "01-04,06-10"
+    # Write two drafts of a scene at the same time (halves the waiting, same cost).
+    writing_parallel_drafts: bool = False
 
     @field_validator("log_level", mode="before")
     @classmethod
@@ -94,6 +101,14 @@ class Settings(BaseSettings):
         if (self.llm_price_in is None) != (self.llm_price_out is None):
             raise ValueError("NIE_LLM_PRICE_IN và NIE_LLM_PRICE_OUT phải được đặt cùng nhau.")
         return self
+
+    @field_validator("llm_peak_hours_utc", mode="after")
+    @classmethod
+    def _peak_hours(cls, value: str) -> str:
+        from nie_core.llm.pricing import peak_windows
+
+        peak_windows(value)  # raises on a bad spec
+        return value
 
     @field_validator("llm_base_url", mode="after")
     @classmethod

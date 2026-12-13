@@ -16,6 +16,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -80,6 +81,8 @@ class WritingProject(Base):
     # UNVERIFIED_SOURCE content may never leave the machine; OWN_WORK needs an explicit grant.
     data_class: Mapped[str] = mapped_column(String(24), server_default="OWN_WORK")
     is_dry_run: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    # Put away by the owner: hidden from the default list. Nothing is deleted.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -184,6 +187,9 @@ class CanonThread(Base):
     thread: Mapped[str] = mapped_column(Text)
     opened_chapter: Mapped[int] = mapped_column(Integer)
     closed_chapter: Mapped[int | None] = mapped_column(Integer)
+    # The chapter by which it should be paid off (judge's estimate), and how much it matters.
+    due_chapter: Mapped[int | None] = mapped_column(Integer)
+    importance: Mapped[int | None] = mapped_column(SmallInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

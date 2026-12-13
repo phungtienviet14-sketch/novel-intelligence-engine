@@ -43,8 +43,9 @@ class OnCall(MockLlm):
         return result
 
 
-# premises, pick, bible, plan, scene a, scene b, pair, edit -> the 9th call is inside scene 2
-INSIDE_SCENE_TWO = 9
+# premises, pick, bible, outline, plan, scene a, scene b, pair, edit -> the 10th call is inside
+# scene 2
+INSIDE_SCENE_TWO = 10
 
 
 def drafts(engine) -> int:

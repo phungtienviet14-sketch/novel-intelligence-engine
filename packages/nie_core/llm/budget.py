@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -26,7 +27,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from nie_core.config import Settings
 from nie_core.db.models import CallCheckpoint, ModelInvocation
 from nie_core.llm.artifacts import load_artifact, store_artifact
-from nie_core.llm.pricing import DRY_RUN_PREFIX, cost_usd, price_for
+from nie_core.llm.pricing import DRY_RUN_PREFIX, actual_cost, cost_usd, price_for
 from nie_core.llm.rights import check_egress
 from nie_core.llm.types import (
     BudgetExceeded,
@@ -230,6 +231,7 @@ class BudgetedLlm:
             raise
 
         started = time.monotonic()
+        started_at = datetime.now(UTC)
 
         def elapsed() -> int:
             return int((time.monotonic() - started) * 1000)
@@ -254,7 +256,14 @@ class BudgetedLlm:
         usd = (
             worst_case
             if result.usage_estimated
-            else cost_usd(result.tokens_in, result.tokens_out, price)
+            else actual_cost(
+                model,
+                result.tokens_in,
+                result.tokens_out,
+                result.tokens_in_cached,
+                self._settings,
+                started_at,
+            )
         )
         response_sha = self._keep_response(result)
         settle(
